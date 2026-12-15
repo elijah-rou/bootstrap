@@ -86,6 +86,13 @@ link_kit() {
     env -i HOME="$home" PATH="$work/stub-bin:$PATH" TERM=dumb USER="${USER:-tester}" BOOTSTRAP_AGENT_KIT="$kit" \
         CLAUDE_CONFIG_DIR="$home/.claude" STUB_KERNEL="${kernel:-}" /bin/bash "$repo/install.sh" link
 }
+# An inherited live root must never lose its checkout to a development override.
+mkdir -p "$root/tools/agent-kit"
+touch "$root/tools/agent-kit/keep"
+if link_kit >/dev/null 2>&1; then fail 'override accepted an existing checkout'; fi
+[[ -f "$root/tools/agent-kit/keep" ]] || fail 'override removed the checkout'
+rm "$root/tools/agent-kit/keep"
+rmdir "$root/tools/agent-kit"
 printf 'skills/mine\nskills/theirs\n' >"$kit/claude/skills.txt"
 touch "$kit/claude/CLAUDE.md" "$kit/skills/mine/SKILL.md" "$kit/skills/theirs/SKILL.md"
 ln -s "$work/custom-skill" "$home/.claude/skills/theirs"
@@ -145,9 +152,9 @@ rm -r "$kit/agentic"
 # Undo the test selection so the uninstall below covers only what install recorded.
 sed -i.bak '/^select\ttools\tclaude$/d' "$root/state.tsv" && rm -f "$root/state.tsv.bak"
 
-# A retired codex selection undoes only the links into agent-kit's removed codex/ directory, restoring
-# what they replaced. Its skill links, wrapper link, Bun package, and owned files stay for uninstall.
-# A failure to undo them warns, keeps the selection, and does not fail link; the next run retries.
+# Migrate the old layout, preserving user settings and the existing backup.
+mkdir -p "$kit/codex/agents"
+touch "$kit/codex/AGENTS.md" "$kit/codex/agents/build.toml"
 mkdir -p "$home/.codex" "$root/tools/bun/install/global/node_modules/@openai/codex" "$home/.agents/skills"
 printf 'user agents\n' >"$home/.codex/AGENTS.md.bootstrap-backup"
 printf 'model = "mine"\n' >"$home/.codex/config.toml"
@@ -164,22 +171,14 @@ ln -s "$root/repo/bin/codex" "$root/tools/bin/codex"
     printf 'select\ttools\tcodex\n'
 } >>"$root/state.tsv"
 codex_selected() { grep -qxF 'select'$'\t''tools'$'\t''codex' "$root/state.tsv"; }
-chmod a-w "$home/.codex"
-link_kit >/dev/null 2>"$work/retire.err" || fail 'link failed when retiring codex failed'
-chmod u+w "$home/.codex"
-grep -q 'keeping the codex selection' "$work/retire.err" || fail 'a failed codex retirement did not warn'
-codex_selected || fail 'a failed codex retirement dropped the selection'
-link_kit >/dev/null 2>&1 || fail 'link with codex selected failed'
-link_kit >/dev/null 2>&1 || fail 'relink after retiring codex failed'
-if codex_selected; then fail 'the codex selection was kept'; fi
-[[ ! -e "$home/.codex/native-tools.md" && ! -L "$home/.codex/native-tools.md" ]] || fail 'a codex agent-kit link was kept'
-[[ ! -L "$home/.codex/AGENTS.md" && "$(cat "$home/.codex/AGENTS.md")" == 'user agents' ]] || fail 'the replaced AGENTS.md was not restored'
-if grep -q "^link"$'\t'"$home/.codex/" "$root/state.tsv"; then fail 'a codex agent-kit link record was kept'; fi
-[[ -L "$root/tools/bin/codex" ]] || fail 'retiring codex removed the wrapper link'
-[[ -d "$root/tools/bun/install/global/node_modules/@openai/codex" ]] || fail 'retiring codex removed the Codex package'
-[[ ! -e "$work/bun-removed" ]] || fail 'retiring codex ran bun remove'
-[[ -L "$home/.agents/skills/mine" ]] || fail 'retiring codex removed a skill link'
-[[ -f "$home/.codex/config.toml" ]] || fail 'retiring codex removed an owned file'
+link_kit >/dev/null 2>"$work/codex.err" || fail "$(cat "$work/codex.err")"
+link_kit >/dev/null 2>&1 || fail 'codex relink failed'
+codex_selected || fail 'lost codex selection'
+[[ -f "$home/.codex/agents/build.toml" && -f "$home/.codex/AGENTS.md" && -f "$home/.codex/hooks.json" ]] || fail 'missing Codex files'
+[[ ! -L "$home/.codex/native-tools.md" ]] || fail 'obsolete link survived'
+[[ "$(cat "$home/.codex/config.toml")" == 'model = "mine"' ]] || fail 'changed model'
+[[ -f "$home/.agents/skills/theirs/SKILL.md" ]] || fail 'missing shared skill'
+sed -i.bak '/^select	tools	codex$/d' "$root/state.tsv" && rm -f "$root/state.tsv.bak"
 
 # A recorded link whose target a new pin removed from the tools tree is undone and its record dropped,
 # restoring what it replaced. An unrecorded dangling link, a recorded live link, and a recorded link

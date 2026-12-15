@@ -332,7 +332,8 @@ install_git() {
     [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || die "catalog row for $name needs a full commit id"
     if [[ "$name" == agent-kit && -n "${BOOTSTRAP_AGENT_KIT:-}" ]]; then
         [[ -f "$BOOTSTRAP_AGENT_KIT/package.json" ]] || die "BOOTSTRAP_AGENT_KIT is not an agent-kit checkout"
-        rm -rf "$checkout" && link_private "$BOOTSTRAP_AGENT_KIT" "$checkout"
+        [[ ! -e "$checkout" || -L "$checkout" ]] || die "use a fresh BOOTSTRAP_ROOT for BOOTSTRAP_AGENT_KIT"
+        link_private "$BOOTSTRAP_AGENT_KIT" "$checkout"
         return
     fi
     if [[ -L "$checkout" ]]; then rm -f "$checkout"; fi
@@ -473,6 +474,24 @@ ensure_agent_kit() {
     elif [[ -L "$TOOLS/bin/agentic" ]]; then
         rm -f "$TOOLS/bin/agentic"
     fi
+}
+
+step_codex() {
+    local kit="$TOOLS/agent-kit" home="${CODEX_HOME:-$HOME/.codex}" entry
+    ensure_agent_kit || return 1
+    [[ -f "$kit/codex/AGENTS.md" && -f "$kit/claude/skills.txt" ]] || return 1
+    link_private "$ROOT/repo/bin/codex" "$TOOLS/bin/codex" || return 1
+    link_skill "$kit/codex/AGENTS.md" "$home/AGENTS.md" || return 1
+    for entry in "$kit"/codex/agents/*.toml; do
+        [[ -f "$entry" ]] || return 1
+        link_skill "$entry" "$home/agents/${entry##*/}" || return 1
+    done
+    while IFS= read -r entry; do
+        [[ -f "$kit/$entry/SKILL.md" ]] || return 1
+        link_skill "$kit/$entry" "$HOME/.agents/skills/${entry##*/}" || return 1
+    done <"$kit/claude/skills.txt"
+    render_config "$REPO/codex/hooks.json" "$CONFIG_HOME/bootstrap/codex-hooks.json" "$TOOLS/codex-hooks.json"
+    link_skill "$TOOLS/codex-hooks.json" "$home/hooks.json"
 }
 
 # Pi state lives in the private root; only its router configuration sits in XDG config. Extensions,
@@ -662,6 +681,9 @@ preflight() {
 prepare_root() {
     local root_parents path
     preflight
+    if [[ -n "${BOOTSTRAP_AGENT_KIT:-}" && -e "$TOOLS/agent-kit" && ! -L "$TOOLS/agent-kit" ]]; then
+        die "use a fresh BOOTSTRAP_ROOT for BOOTSTRAP_AGENT_KIT"
+    fi
     root_parents="$(absent_dirs "$(dirname "$ROOT")")"
     acquire_lock
     mkdir -p "$TOOLS/bin" "$ROOT/tmp"
@@ -674,25 +696,6 @@ prepare_root() {
     ln -sfn "$REPO" "$ROOT/repo"
     load_environment
     record_package_changes
-    retire_codex
-}
-
-# Codex was a tools selection until bootstrap dropped it, and agent-kit no longer ships the codex/
-# files its links pointed at. On a machine that selected it, this undoes those links as uninstall
-# would, then drops the selection. Everything else Codex left (the tools/bin/codex link, the Codex
-# package, its skill links, and own and dir records) stays for uninstall. It never fails the run: on
-# an error it warns and keeps the selection, so the next run retries. Delete it, and the skip in
-# cmd_install, once no machine's state.tsv has the codex selection.
-retire_codex() {
-    local selection="select"$'\t'"tools"$'\t'"codex" kind path backup undone='' failed=0
-    grep -qxF "$selection" "$STATE" || return 0
-    info "retiring the codex selection"
-    while IFS=$'\t' read -r kind path backup; do
-        [[ "$kind" == link && -L "$path" && "$(readlink "$path")" == "$TOOLS/agent-kit/codex/"* ]] || continue
-        if undo_link "$path" "$backup"; then undone="$undone$path"$'\n'; else failed=1; fi
-    done <"$STATE"
-    if [[ "$failed" == 1 ]]; then warn "could not undo every codex link; keeping the codex selection so the next run retries"; selection=''; fi
-    forget_links "$undone" "$selection" || warn "could not update $STATE; the next run retires codex again"
 }
 
 # A pin that drops a file from a tools checkout (agent-kit removing a skill) leaves the recorded links to
@@ -724,7 +727,7 @@ cmd_link() {
     OFFLINE=1
     while IFS=$'\t' read -r _ group name; do
         case "$name" in
-            pi|claude|herdr|zsh|tmux) "step_$name" - || FAILURES="$FAILURES $name" ;;
+            pi|codex|claude|herdr|zsh|tmux) "step_$name" - || FAILURES="$FAILURES $name" ;;
             *) ;;
         esac
     done < <(awk -F '\t' '$1 == "select"' "$STATE")
@@ -764,8 +767,6 @@ cmd_install() {
     configure_apps
 
     while IFS=$'\t' read -r _ group name; do
-        # A codex selection is left only while retire_codex is retrying; it installs nothing.
-        if [[ "$group/$name" == tools/codex ]]; then continue; fi
         install_selection "$group" "$name"
     done < <(awk -F '\t' '$1 == "select"' "$STATE")
     for name in $requested; do

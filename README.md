@@ -45,10 +45,10 @@ by commit in `catalog.tsv` and checked out once under `tools/agent-kit`. Pi load
 Claude links from it, including its subagent roles (`claude/agents/*.md`, in pins
 that have them) into its `agents/` directory. This repository keeps their configuration: `pi/`
 (settings, models, routers, subagent definitions) and `claude/settings.json`.
-Codex was a selection until it was removed. On a machine that remembers it, `install.sh` and
-`install.sh link` remove the links into agent-kit's former `codex/` directory (such as
-`~/.codex/AGENTS.md`), restore what they replaced, and drop the selection. They leave the Codex package
-installed; uninstall still removes it with everything else bootstrap recorded.
+Select `--tools codex` for the CLI, instructions, roles, shared skills and hooks.
+Existing unmanaged files in `$CODEX_HOME` (default `~/.codex`) take precedence.
+Review the hooks with `/hooks`. Jev sends prompts for external classification only when
+you opt in with `CODEX_JEV=1`. Model, login, permissions and sandbox settings stay yours.
 When a new pin drops a file that a recorded link points to (agent-kit removing a skill), a run of
 `install.sh` or `install.sh link` that otherwise succeeds removes that dangling link, restores what it
 replaced, and drops its record. Links bootstrap did not record, and links whose target exists, stay.
