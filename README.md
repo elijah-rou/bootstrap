@@ -31,6 +31,18 @@ reinstalls recorded selections. The Pi and Claude Code CLIs are the exception: t
 often, so every run installs their newest version. Claude Code also updates itself between runs;
 Pi changes only when `install.sh` runs. `install.sh link` reapplies only the configuration, offline.
 
+## T3 Code CLI
+
+On a machine you keep, run `./install.sh t3 nightly` to install the standalone T3 Code CLI.
+Use `./install.sh t3 stable` for stable releases. The command verifies the upstream installer,
+reuses a matching CLI, and delegates channel changes to `t3 update`. Run `t3 update` for
+new releases on your selected channel.
+
+This is an explicit, persistent install. T3 owns `~/.local/bin/t3` and `~/.t3`, including
+any service you later set up. The command leaves service setup and network access to you.
+Ordinary bootstrap installs, links, and uninstalls leave T3 alone. Use `t3 uninstall`
+to remove its runtime and service.
+
 ## Selections
 
 ```sh

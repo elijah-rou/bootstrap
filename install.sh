@@ -27,6 +27,7 @@ usage() {
     local group
     printf '%s\n' 'Usage: ./install.sh [--languages NAME...] [--lsp NAME...] [--tools NAME...]' \
         '       ./install.sh link        relink configuration only; no downloads' \
+        '       ./install.sh t3 [stable|nightly]  install the standalone T3 Code CLI' \
         '       ./install.sh doctor' \
         '       ./install.sh uninstall [--yes]' \
         '' 'Install converges core tools, configuration, and every recorded selection.'
@@ -343,6 +344,34 @@ install_git() {
     git -C "$checkout" fetch --quiet origin "$revision" &&
         git -C "$checkout" -c advice.detachedHead=false checkout --quiet --detach "$revision"
 }
+
+# T3 manages its own launcher and versioned runtimes outside the purgeable
+# bootstrap directory. Only the explicit t3 command provisions them.
+cmd_t3() (
+    local channel="${1:-stable}" installer version
+    [[ $# -le 1 && ( "$channel" == stable || "$channel" == nightly ) ]] || die "usage: ./install.sh t3 [stable|nightly]"
+    export T3CODE_HOME="$HOME/.t3" T3CODE_INSTALL_BIN_DIR="$HOME/.local/bin"
+    local cli="$T3CODE_INSTALL_BIN_DIR/t3"
+    if [[ -x "$cli" ]]; then
+        version="$("$cli" --version)"
+        [[ "$version" =~ ^t3\ v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9.]+)?$ ]] || die "Unrecognized T3 launcher at $cli"
+        if [[ $# -eq 0 || ( "$channel" == nightly && "$version" == *-nightly.* ) ||
+              ( "$channel" == stable && "$version" != *-nightly.* ) ]]; then
+            info "Using $version"
+            return 0
+        fi
+        "$cli" update --base-dir "$T3CODE_HOME" --channel "$channel"
+        return
+    fi
+
+    # Pin the installer. It verifies the selected channel's archive against SHA256SUMS.
+    installer="$(mktemp "${TMPDIR:-/tmp}/bootstrap-t3.XXXXXXXX")"
+    trap 'rm -f "$installer"' EXIT
+    fetch 'https://raw.githubusercontent.com/pingdotgg/t3code/v0.1.17-nightly.20261215.6288/scripts/install.sh' \
+        '75c20796ae20c569d5b33c9b28a06b7051db98092ca7d19d665384b04b7f8d33' "$installer"
+    T3CODE_CHANNEL="$channel" T3CODE_VERSION='' sh "$installer"
+    "$cli" --version
+)
 
 # ---------------------------------------------------------------- catalog
 
@@ -899,6 +928,7 @@ cmd_uninstall() {
 }
 
 case "${1:-}" in
+    t3) shift; cmd_t3 "$@" ;;
     doctor) shift; [[ $# -eq 0 ]] || die "doctor takes no arguments"; cmd_doctor ;;
     link) shift; [[ $# -eq 0 ]] || die "link takes no arguments"; cmd_link ;;
     uninstall) shift; cmd_uninstall "$@" ;;
