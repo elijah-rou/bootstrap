@@ -45,6 +45,8 @@ by commit in `catalog.tsv` and checked out once under `tools/agent-kit`. Pi load
 Claude links from it, including its subagent roles (`claude/agents/*.md`, in pins
 that have them) into its `agents/` directory. This repository keeps their configuration: `pi/`
 (settings, models, routers, subagent definitions) and `claude/settings.json`.
+Fresh Pi and Codex sessions default to GPT-6.3 Astra with medium reasoning on new installs.
+Existing Codex configurations and Pi specialist model choices are preserved.
 Select `--tools codex` for the CLI, instructions, roles, shared skills and hooks.
 Existing unmanaged files in `$CODEX_HOME` (default `~/.codex`) take precedence.
 Review the hooks with `/hooks`. Jev sends prompts for external classification only when

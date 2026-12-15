@@ -482,6 +482,10 @@ step_codex() {
     [[ -f "$kit/codex/AGENTS.md" && -f "$kit/claude/skills.txt" ]] || return 1
     link_private "$ROOT/repo/bin/codex" "$TOOLS/bin/codex" || return 1
     link_skill "$kit/codex/AGENTS.md" "$home/AGENTS.md" || return 1
+    if [[ ! -e "$home/config.toml" && ! -L "$home/config.toml" ]]; then
+        own "$home/config.toml"
+        (umask 077 && set -C && cat "$REPO/codex/config.toml" >"$home/config.toml") || return 1
+    fi
     for entry in "$kit"/codex/agents/*.toml; do
         [[ -f "$entry" ]] || return 1
         link_skill "$entry" "$home/agents/${entry##*/}" || return 1
