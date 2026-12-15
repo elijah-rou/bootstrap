@@ -143,4 +143,4 @@ claude	tools	latest	any	-	npm:@anthropic-ai/claude-code	claude
 claude	tools	-	any	-	step:claude	claude
 
 # Instructions, skills, Pi extensions, and Claude mods for the pi and claude selections.
-agent-kit	internal	8acee4538f14b619d27ebb4aea0edf3694e28382	any	-	git:https://github.com/elijah-rou/agent-kit	-
+agent-kit	internal	c1282b07c5038bd4ab02c711fd36821e285ecd32	any	-	git:https://github.com/elijah-rou/agent-kit	-
