@@ -4,7 +4,7 @@ This is the source of truth for user-path verification of `install.sh`. Read the
 
 ## Baseline preconditions
 
-- A run-owned Docker container from `node:24-bookworm`, with an unprivileged `tester` account rooted at `/var/tmp/tester`. No installer command runs on the host.
+- A run-owned Docker container from `node:24-trixie`, with an unprivileged `tester` account rooted at `/var/tmp/tester`. No installer command runs on the host.
 - Parent-skill Doctor passes: correct source/image, run label, read-only `/src`, no published ports, no credentials forwarded.
 - An offline run (`verify.sh launch`) for the `help`, `link`, `doctor`, and `uninstall` targets; a separate `verify.sh launch --network bridge` run for the `install` target. Node is available for the existing edge harness.
 - `/proof` is container scratch. The run's evidence directory is a unique host directory under ignored `local/verification/bootstrap/RUN_ID/`, outside everything cleanup removes.
@@ -24,7 +24,7 @@ This is the source of truth for user-path verification of `install.sh`. Read the
 - For uninstall require before/after HOME and package equality, then removal of the run-owned container. Export evidence before deletion and list surviving files afterward.
 - Each target passes only with exit 0 and its `PASS TARGET:` line, which the CLI checks. Expected negative commands are asserted inside the helper, not mistaken for harness failures.
 - Report network/timeouts and unmet prerequisites with their transcripts. A skipped path stays skipped even if a related path passes. Public downloads are real; edge-test fixtures do not prove agent downloads or live-auth cleanup.
-- Not covered by the current smoke: bare no-option installation as a distinct invocation, selection short aliases (`-l`, `-s`, `-t`), successful language/LSP selections, no-option replay of remembered selections, root/package-manager transactions, interactive uninstall confirmation, external `CLAUDE_CONFIG_DIR`, macOS/keychain, and other distro/architecture matrices. Map these as additional proofs when relevant; do not claim them from `--tools just`.
+- Not covered by the current smoke: bare no-option installation as a distinct invocation, selection short aliases (`-l`, `-s`, `-t`), successful language/LSP selections, no-option replay of remembered selections, root/package-manager transactions, interactive uninstall confirmation, external runtime homes, native macOS, and other distro/architecture matrices. Map these as additional proofs when relevant; do not claim them from `--tools just`.
 
 ## Features
 

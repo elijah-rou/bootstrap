@@ -19,17 +19,11 @@ curl, tar, gzip, and sha256sum or shasum. No sudo is needed for the core install
   Bun, evil-helix (`hx`), ripgrep, fd, fzf, bat, eza, zoxide, jq, delta, gh, and hyperfine
   (eza comes from Homebrew on macOS, where no release binary exists).
   Bun is the only JavaScript runtime; `node` runs Bun.
-- Keeps credentials, sessions, history, and caches in `~/.local/share/bootstrap/private`.
-  Agents, gh, shell history, tmux sockets, and tool caches all point there.
-- Adds marked blocks to `~/.bashrc`, the Bash login profile, and `~/.gitconfig`, and links Helix
-  and git-ignore configuration. Existing files it would replace are moved to
-  `*.bootstrap-backup`.
-- Records each change in `~/.local/share/bootstrap/state.tsv`.
+- Keeps Pi and GitHub CLI data under `~/.local/share/bootstrap/private`. Codex and OpenCode use their native homes.
+- Adds marked shell and Git blocks and links the Helix configuration. Saves replaced files as `*.bootstrap-backup`.
+- Records managed changes in `~/.local/share/bootstrap/state.tsv`.
 
-Rerunning `install.sh` converges: it updates to the pinned versions in `catalog.tsv` and
-reinstalls recorded selections. The Pi and Claude Code CLIs are the exception: they release
-often, so every run installs their newest version. Claude Code also updates itself between runs;
-Pi changes only when `install.sh` runs. `install.sh link` reapplies only the configuration, offline.
+Rerun `install.sh` to update selected tools. The JavaScript CLIs use the versions selected by `catalog.tsv`, including `latest` where indicated. Use `install.sh link` for an offline relink at the installed pin.
 
 ## T3 Code CLI
 
@@ -46,94 +40,26 @@ to remove its runtime and service.
 ## Selections
 
 ```sh
-./install.sh --languages rust go python --lsp rust-analyzer gopls basedpyright --tools zsh tmux
+./install.sh --languages rust go python --lsp rust-analyzer gopls basedpyright --tools zsh tmux codex pi opencode
 ```
 
-`./install.sh --help` lists every name. Selections are remembered.
+`./install.sh --help` lists the available selections. A few require a system package manager. Selections persist until uninstall.
 
-Agents and Herdr are selections too: `--tools pi claude herdr`. Their instructions, skills, Pi
-extensions, and Claude mods come from [agent-kit](https://github.com/elijah-rou/agent-kit), pinned
-by commit in `catalog.tsv` and checked out once under `tools/agent-kit`. Pi loads it as a package;
-Claude links from it, including its subagent roles (`claude/agents/*.md`, in pins
-that have them) into its `agents/` directory. This repository keeps their configuration: `pi/`
-(settings, models, routers, subagent definitions) and `claude/settings.json`.
-Fresh Pi and Codex sessions default to GPT-6.3 Astra with medium reasoning on new installs.
-Existing Codex configurations and Pi specialist model choices are preserved.
-Select `--tools codex` for the CLI, instructions, roles, shared skills and hooks.
-Existing unmanaged files in `$CODEX_HOME` (default `~/.codex`) take precedence.
-Review the hooks with `/hooks`. Jev sends prompts for external classification only when
-you opt in with `CODEX_JEV=1`. Model, login, permissions and sandbox settings stay yours.
-When a new pin drops a file that a recorded link points to (agent-kit removing a skill), a run of
-`install.sh` or `install.sh link` that otherwise succeeds removes that dangling link, restores what it
-replaced, and drops its record. Links bootstrap did not record, and links whose target exists, stay.
-Claude Code's configuration directory defaults to the private root, so uninstall also deletes its
-macOS keychain login for that directory. agent-kit's locked dependencies are installed with Bun, and its `agentic` CLI
-(rulesets, verdicts, the PR watcher) goes on `PATH`. `claude/settings.json` starts Claude Code in
-`bypassPermissions` mode, as `--dangerously-skip-permissions` does: no permission prompts, though its hooks
-still run. The settings also record that you accept that mode, so Claude Code does not ask. They run
-Rex's SessionStart hook when `rex` is on `PATH`, with session naming off as a default `rex skill setup`
-installs it, and do nothing otherwise.
-Claude Code refuses that mode as root, so a root install leaves out the mode and its acceptance and keeps
-the prompts. To keep prompts elsewhere, set `permissions.defaultMode` in
-`~/.config/bootstrap/claude-settings.json` (see Local customization). To withdraw the recorded acceptance
-as well, also set `"skipDangerousModePermissionPrompt": false` there. It also runs agent-kit's Jev task-class
-hint on each prompt in a public repository; it never blocks a prompt. Before each Bash, Monitor, or
-PowerShell call it runs agent-kit's git guard (`agentic/tools/git-guard`), the policy Pi's
-`git-interceptor` extension applies: it refuses skipping git hooks, and publishing (push, merge, rebase,
-`gh pr merge`, and the like) from subagents other than `autopilot-owner`. The hook runs the guard with
-bootstrap's own Bun (`tools/bin/bun`), not one from Claude Code's `PATH`. It fails open when the guard
-file is absent: with no agent-kit checkout (as after uninstall), or a pin or linked `BOOTSTRAP_AGENT_KIT`
-checkout without `agentic/tools/git-guard/cli.ts`, it allows the call. It fails closed when the guard
-runs and errors (bootstrap's Bun missing, a crash, or a run past its 5-second timeout): the hook exits
-nonzero and sets `"onFailure": "block"`, which tells Claude Code to refuse the call. bootstrap's tests run
-the rendered command as Claude Code would and check its output and exit status; they do not observe
-Claude Code honoring `onFailure`. Before each Edit, MultiEdit, Write, or NotebookEdit it runs agent-kit's
-skill reminder (`agentic/tools/skill-reminder`) the same way, which reminds a session, and each
-subagent, on its first file edit to load agent-kit's `code-design` skill before editing code. It only
-adds context, so it fails open: it has no `onFailure`, and an absent hook file allows the edit. At session start,
-`bin/agent-kit-lag` warns in one line when the installed agent-kit is behind its `origin/main`; the
-fix is a bootstrap pull request that bumps agent-kit's pin in `catalog.tsv`, which `scripts/pin-agent-kit`
-opens. The hook reads only local refs;
-at most hourly it refreshes `origin/main` in the background, so a newly merged commit shows from a
-later session. A linked `BOOTSTRAP_AGENT_KIT` is not checked.
-Set `BOOTSTRAP_AGENT_KIT` to a local agent-kit checkout to develop both
-together. Most come from user-space
-downloads; a few (C/C++ compilers, Elixir, clangd on Linux, tmux, zsh) need the system package
-manager and therefore root, sudo, or Homebrew. Without those they are reported as unavailable.
+## Coding agents
 
-On macOS, the claude selection also installs per-user LaunchAgents labeled
-`io.github.elijah-rou.bootstrap.*` in `~/Library/LaunchAgents` and loads them into the login session:
+`--tools codex pi opencode` installs three clients and the pinned [Agent Kit](https://github.com/elijah-rou/agent-kit). Codex is primary. Each client can be installed separately. They share one instruction file through relative symlinks and use the same six skills for product and UX decisions, code design, operational diagnosis, verification, creating reusable checks and keeping those checks current. Design discussions and investigations can finish in chat without a repository or a code change. Codex and OpenCode use one set of links in `~/.agents/skills`, derived from the same package manifest Pi loads. A personal skill with the same name stays in place and produces a warning. The kit supplies the `agentic` CLI. The optional `claude` selection installs only its standalone executable.
 
-- `watchdog` runs agent-kit's run watchdog (`skills/background-run/scripts/watchdog.ts scan`) every
-  15 minutes through `bin/agent-kit-watchdog`, which does nothing while the pinned agent-kit lacks it.
-- `claude-token` exists only when the keychain holds an item with service `claude-code-oauth`; install
-  checks that the item exists and never reads it. At each login, `bin/claude-token-env` copies the item into
-  launchd's user environment as `CLAUDE_CODE_OAUTH_TOKEN`, meant for apps started from the Dock, such as
-  T3 Code, to pass to their Claude sessions. The value is never written to a file, but every process
-  running as your user, including every GUI app and terminal started after login and their children,
-  can read it, and any local account can see it in `launchctl setenv`'s arguments for the moment that
-  command runs. An app started before the agent ran, such as a T3 Code that macOS reopens at login and
-  that wins the race, needs one restart to see it. An item created later is picked up by the next
-  `install.sh` or `install.sh link`; a changed item, at the next login. Deleting the item leaves the agent
-  in place, and it then sets nothing. Uninstall boots both agents out, unsets the variable, and deletes
-  the plists; the keychain item stays.
+Choose models, providers and reasoning settings in each client or in optional workstation files under `~/.config/bootstrap/`. The instructions, skill links and Git guards work without a preset.
 
-Install copies both programs into `tools/libexec` with mode 0755 and writes the plists with mode 0644
-whatever the umask, since launchd refuses a group- or world-writable plist. The tests
-(`tests/uninstall_edges.sh`) replace `launchctl` and `security` with recording stubs. They prove the
-plists' contents, modes, and records, which `launchctl` and `security` calls install, rerun, and
-uninstall make, and that `claude-token-env` passes the keychain value to `launchctl setenv` without
-printing or writing it. They do not prove that launchd's environment on a real Mac carries the variable,
-or that a T3 Code Claude session started afterward does; that is checked by hand on the Mac after
-installing.
-
-Language servers are found on `PATH` by Helix; `config/helix/languages.toml` holds the overrides.
+- Codex uses the system command when one is available. Set initial preferences with `codex-config.toml` and an optional `codex-persistent.config.toml` for `codex --profile persistent`. The installer updates untouched managed templates and preserves personal edits. Review the Bash Git guard in `/hooks` before trusting it.
+- Pi loads the local kit package. Search and confirmed system operations are separate tools. Set optional preferences in `pi-settings.json` and provider definitions in `pi-models.json`. Relinking preserves personal filters on managed package sources. Pi keeps replaced settings in the first free `.bak`, `.bak.1` or later numbered file.
+- OpenCode uses a checksum-pinned release and the kit's Git guard in `$XDG_CONFIG_HOME/opencode/plugins/`. Supply optional preferences in `~/.config/bootstrap/opencode.json`. Sign in through OpenCode itself. Bootstrap never copies credentials. It preserves personal instructions and can add the kit through an extra `instructions` entry. It uses the available `opencode.json` or `opencode.jsonc` and preserves a personal model selection. If both files are personal or you edit a generated file, bootstrap leaves them in place. Check the effective settings with `opencode debug config --standalone`. Keep the output private.
 
 ## Uninstall
 
 `./install.sh uninstall` signs gh out of every account (removing keyring tokens), stops Herdr
 and tmux servers it started, and purges the system packages it installed. Then it removes its
-blocks and links, unloads and deletes its macOS LaunchAgents, restores backups, deletes caches
+blocks and links, restores backups, deletes caches
 and directories it created, and deletes the bootstrap root. Packages and files that existed before
 install are left alone, and so is a file you put in place of one of its links. Use `--yes` when not on a terminal.
 
@@ -143,14 +69,11 @@ Any failure keeps `state.tsv`, so fixing the cause and rerunning finishes the jo
 
 Uninstall cannot reach copies made by others with access to the machine, provider-side sessions,
 or machine snapshots. On a machine you do not control, prefer short-lived or narrowly scoped
-credentials. A `CLAUDE_CONFIG_DIR` set before install, such as `~/.claude`, is used as is, so
-Claude Code credentials there are not purged. Worktrees made with `piw` (under `~/piw-worktrees`) are your work and are kept.
+credentials. Uninstall preserves user-managed accounts, external worktrees and pre-existing configuration. Back up private data before purging the root.
 
 ## Local customization
 
-Install reads optional files from `~/.config/bootstrap/`: `env.sh`, `bashrc`, `zshrc`,
-`gitconfig`, `pi-settings.json`, `pi-models.json`, and `claude-settings.json` (merged over
-`pi/settings.json`, `pi/models.json`, and `claude/settings.json`). The private dotfiles repository links its workstation additions there.
+Install reads optional `env.sh`, `bashrc`, `zshrc`, `gitconfig`, `pi-settings.json`, `pi-models.json`, `codex-config.toml`, `codex-persistent.config.toml`, `codex-hooks.json` and `opencode.json` files from `~/.config/bootstrap/`. JSON overlays merge into the corresponding defaults.
 
 ## Maintenance
 
@@ -158,19 +81,14 @@ Install reads optional files from `~/.config/bootstrap/`: `env.sh`, `bashrc`, `z
   refuses agent-kit, whose pin moves only through `scripts/pin-agent-kit`.
 - `scripts/pin-agent-kit [--dry-run] [COMMIT]` opens the pull request that moves agent-kit's pin to
   COMMIT, a full commit on agent-kit's main (default: its current main). From a temporary worktree of
-  `origin/main` it moves the agent-kit row of `catalog.tsv`, regenerates the body of
-  `pi/agents/autopilot-owner.md` from agent-kit's `claude/agents/autopilot-owner.md` at COMMIT (keeping
-  the Pi frontmatter and the Pi escalation line, and naming COMMIT in the file's generated-body line),
+  `origin/main` it moves the agent-kit row of `catalog.tsv`,
   runs `scripts/validate`, pushes `agent/pin-agent-kit-<12-char sha>`, and prints the pull request's
   URL last. It exits 0 without a branch when `origin/main` already pins COMMIT, prints the URL of this
   repository's open pull request on that branch instead of opening another, exits 1 naming any other
   open pin pull request, exits 2 for a commit main does not reach, and never merges. `--dry-run` stops
-  before the commit, prints the diff summary, and calls no GitHub API. agent-kit landing runs call it
-  once, after their last agent-kit merge (`.agents/automations/agent-kit-pin/`); `--help` lists the exit
-  statuses and the last line each prints.
-- `scripts/validate` runs static checks, the check that the Pi autopilot-owner role was generated from
-  the pinned agent-kit (`scripts/check-agent-kit-role`), the offline link and uninstall edge cases, the
-  agent-kit lag hook and pin script tests, and the Pi configuration tests (needs Bun, shellcheck,
+  before the commit, prints the diff summary, and calls no GitHub API. Use it only for a requested pin update.
+- `scripts/validate` runs static checks, the offline link and uninstall edge cases, the
+  pin script tests, and the Pi configuration tests (needs Bun, shellcheck,
   Python, and jq).
 - `tests/container.sh IMAGE root|user [install arguments...]` runs the install, rerun, doctor,
   and uninstall round-trip in a container and fails if HOME or the package list changed.

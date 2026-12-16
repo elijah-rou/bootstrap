@@ -4,7 +4,6 @@
 
 [core]
     pager = delta
-    excludesFile = ~/.config/git/ignore
 
 [fetch]
     prune = true

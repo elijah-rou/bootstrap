@@ -25,7 +25,7 @@ Preconditions:
 
 - **Require confirmation.** `verify.sh drive RUN_ID uninstall` links, then runs `./install.sh uninstall` with stdin closed. Require failure and state.tsv unchanged.
 - **Undo and repeat.** The same target then runs `./install.sh uninstall --yes` twice, asserts the bootstrap root is absent, and compares full HOME/package snapshots to baseline.
-- **Recover while preserving user content.** The same target then runs `bash -x tests/uninstall_edges.sh`; the existing harness makes the shell file unwritable, requires failed uninstall to keep state, restores writability, retries, and checks original shell content and user replacement git-ignore survive.
+- **Recover while preserving user content.** The same target then runs `bash -x tests/uninstall_edges.sh`; the existing harness makes the shell file unwritable, requires failed uninstall to keep state, restores writability, retries, and checks original shell content and user replacement Helix files survive.
 - **Remove a real installation.** The bridge run's `install` target invokes confirmed uninstall after installed-command checks and fake gh auth seeding. Require the final PASS and matching before/after snapshots; the fake-token signout warning does not prove live credential revocation.
 - **Proof.** Keep `drive-uninstall.*`, `drive-install.*`, and their `artifacts/`; the CLI exports snapshots before `verify.sh cleanup` removes the container. Interactive acceptance/cancellation, live keyrings, tmux/Herdr shutdown, backup restoration with preexisting target files, and package-manager removal remain explicit coverage gaps.
 
@@ -33,5 +33,5 @@ Preconditions:
 
 - Container deletion alone does not prove uninstall. Observe equality while the container still exists, then delete it.
 - Root can write supposedly unwritable files; using root invalidates the recovery test.
-- Provider-side sessions and an external `CLAUDE_CONFIG_DIR` are outside the installer’s purge promise.
+- Provider-side sessions and external runtime homes are outside the installer’s purge promise.
 - Cleanup must never remove host evidence or containers belonging to other runs.

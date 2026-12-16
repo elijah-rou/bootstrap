@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Opens the pull request that moves agent-kit's pin to COMMIT (default: agent-kit's current main).
-# In a temporary worktree from origin/main it moves catalog.tsv's agent-kit row, regenerates the body
-# of pi/agents/autopilot-owner.md from agent-kit's claude/agents/autopilot-owner.md at COMMIT, runs
-# scripts/validate, commits, pushes agent/pin-agent-kit-<12-char sha>, and opens the pull request.
-# It never merges. Run it once, after a landing run's last agent-kit merge, with no COMMIT.
-# --dry-run stops before the commit, prints the diff summary, and makes no GitHub call.
-#
-# Exit status, and the last line printed:
-#   0  on stdout: the pull request's URL (opened now, or already open on that branch from this
-#      repository); "agent-kit pin is current: ..." when origin/main pins COMMIT or a descendant
-#      of it; or, with --dry-run, "Dry run: would commit ...".
-#   1  failure, nothing opened: on stderr, a "pin-agent-kit: ..." line (another open pin pull
-#      request, named; a hand-edited Pi body; scripts/validate failed; a pushed branch of that name
-#      that pins something else), or git's or gh's own error.
-#   2  on stderr: a usage error, or COMMIT is not a commit reachable from agent-kit's main.
-# Usage: scripts/pin-agent-kit [--dry-run] [COMMIT]
 set -euo pipefail
 
 usage() { printf 'usage: scripts/pin-agent-kit [--dry-run] [COMMIT]\n' >&2; exit 2; }
@@ -38,12 +22,6 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The GitHub repositories the pull request lives in and links to.
 github_repo=elijah-rou/bootstrap
 kit_slug=elijah-rou/agent-kit
-role=pi/agents/autopilot-owner.md
-kit_role=claude/agents/autopilot-owner.md
-# agent-kit's Claude role reports at the end; a Pi child escalates through contact_supervisor.
-kit_escalation='escalate anything outside the brief in your report.'
-pi_escalation='escalate anything outside the brief through the supervisor.'
-
 git -C "$repo" fetch --quiet origin main
 row="$(git -C "$repo" show origin/main:catalog.tsv | awk -F '\t' '$1 == "agent-kit" { print; exit }')"
 [[ -n "$row" ]] || die "origin/main's catalog.tsv has no agent-kit row"
@@ -95,8 +73,6 @@ if [[ "$dry_run" == 0 ]]; then
         --json headRefName,url,isCrossRepository,headRepositoryOwner \
         --jq ".[] | select(.isCrossRepository == false and .headRepositoryOwner.login == \"${github_repo%%/*}\"
             and (.headRefName | test(\"^agent/pin-agent-kit-[0-9a-f]{12}$\"))) | [.headRefName, .url] | @tsv")"
-    # Every pin rewrites the same catalog row, so a second open pin conflicts with the first once
-    # either lands. Pin once, after a landing run's last agent-kit merge.
     reuse=
     while IFS=$'\t' read -r pr_branch pr_url; do
         [[ -n "$pr_branch" ]] || continue
@@ -126,7 +102,6 @@ write_body() {
         printf '## Why\n\nMoves the agent-kit pin from %s to %s (agent-kit main), so installs pick up these agent-kit commits:\n\n%s\n\n' \
             "${pinned:0:12}" "$short" "$range"
         printf '## What changed\n\n- `catalog.tsv`: agent-kit at %s, moved from %s.\n' "$commit" "${pinned:0:12}"
-        printf -- '- `%s`: regenerated from agent-kit'"'"'s `%s` at %s, with the Pi escalation line (through the supervisor). It is the charter of the Pi child role allowed to push and merge; read its diff in this pull request for any change to it.\n' "$role" "$kit_role" "$short"
         printf -- '- Opened by `scripts/pin-agent-kit`. It does not detect agent-kit changes that need other bootstrap edits (paths `install.sh` links that moved or went away, new roles or extensions); check the commits above for those.\n\n'
         printf '## Verification\n\n- `scripts/validate` in a worktree from origin/main %s with this change: exit 0.\n' "${base:0:12}"
         printf -- '- Not run by the script: the install round trip (`tests/container.sh`, the verify-bootstrap `install` target). CI'"'"'s linux and macos jobs install agent-kit at this pin.\n\n'
@@ -139,9 +114,6 @@ open_pr() {
     url_out="$(gh pr create --repo "$github_repo" --base main --head "$branch" --title "Pin agent-kit $short" --body-file "$body")"
     printf '%s\n' "${url_out##*$'\n'}"
 }
-
-# The body of a role file: what follows its frontmatter, so not the marker line inside it.
-body_of() { awk 'NR == 1 && /^---$/ { f = 1; next } f == 1 && /^---$/ { f = 2; next } f == 2'; }
 
 validate() {
     if ! (cd "$worktree" && scripts/validate) >"$work/validate.log" 2>&1; then
@@ -177,28 +149,6 @@ awk -F '\t' -v OFS='\t' -v old="$pinned" -v new="$commit" '
 ' "$worktree/catalog.tsv" >"$work/catalog" || die "origin/main's catalog.tsv does not have exactly one agent-kit row at $pinned"
 cat "$work/catalog" >"$worktree/catalog.tsv"
 
-# The Pi role keeps bootstrap's Pi frontmatter and takes its charter from agent-kit's Claude role.
-kit_body="$(git -C "$kit" show "$commit:$kit_role" | body_of)" ||
-    die "agent-kit $short has no $kit_role; update $role by hand"
-[[ "$kit_body" == *"$kit_escalation"* ]] ||
-    die "agent-kit's $kit_role at $short no longer says '$kit_escalation'; update the Pi substitution in scripts/pin-agent-kit"
-# The body is generated: text added to it in bootstrap would be lost, so stop and name it.
-pinned_body="$(git -C "$kit" show "$pinned:$kit_role" | body_of)" ||
-    die "cannot read $kit_role at the current pin ${pinned:0:12} from agent-kit's main; update $role by hand"
-[[ "$(body_of <"$worktree/$role")" == "${pinned_body//"$kit_escalation"/$pi_escalation}" ]] ||
-    die "$role's body differs from agent-kit's $kit_role at the current pin ${pinned:0:12} (with the Pi substitution); it is generated, so move that text into agent-kit or into the substitution here before pinning"
-# The marker names the commit the body came from; scripts/check-agent-kit-role holds it to the pin.
-marker="# Body generated by scripts/pin-agent-kit from agent-kit $commit $kit_role; change it there, not here."
-{
-    awk -v marker="$marker" '
-        NR == 1 && /^---$/ { f = 1; print; next }
-        f == 1 && /^# Body generated by scripts\/pin-agent-kit / { next }
-        f == 1 && /^---$/ { print marker; print; exit }
-        f == 1 { print }
-    ' "$worktree/$role"
-    printf '%s\n' "${kit_body//"$kit_escalation"/$pi_escalation}"
-} >"$work/role"
-cat "$work/role" >"$worktree/$role"
 
 validate
 git -C "$worktree" diff --stat
@@ -208,7 +158,7 @@ if [[ "$dry_run" == 1 ]]; then
     exit 0
 fi
 
-git -C "$worktree" add -- catalog.tsv "$role"
+git -C "$worktree" add -- catalog.tsv
 git -C "$worktree" commit --quiet -m "Pin agent-kit $short"
 git -C "$worktree" push --quiet origin "HEAD:refs/heads/$branch"
 write_body "$base"
