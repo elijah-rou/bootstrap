@@ -400,9 +400,36 @@ applicable_rows() {
     ' "$CATALOG"
 }
 
+existing_outside_tools() {
+    local name="$1" dir candidate dirs
+    IFS=: read -r -a dirs <<<"$PATH"
+    for dir in "${dirs[@]}"; do
+        dir="${dir:-.}"
+        candidate="$dir/$name"
+        if [[ -x "$candidate" && ! -d "$candidate" && "$candidate" != "$TOOLS/"* ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+retire_bun_claude() {
+    if [[ ! -L "$BUN_INSTALL/bin/claude" && ! -e "$BUN_INSTALL/bin/claude" &&
+          ! -f "$BUN_INSTALL/install/global/node_modules/@anthropic-ai/claude-code/package.json" ]]; then
+        return 0
+    fi
+    bun remove --global @anthropic-ai/claude-code >/dev/null 2>&1 || warn "could not remove bootstrap's Claude package"
+    if [[ -L "$BUN_INSTALL/bin/claude" ]]; then
+        case "$(readlink "$BUN_INSTALL/bin/claude")" in
+            *node_modules/@anthropic-ai/claude-code*) rm -f "$BUN_INSTALL/bin/claude" ;;
+        esac
+    fi
+}
+
 # Returns 2 when nothing can provide NAME on this host, 1 when installation fails.
 install_name() {
-    local name="$1" rows version sha source bins packages='' bin missing
+    local name="$1" rows version sha source bins packages='' bin missing existing
     rows="$(applicable_rows "$name")"
     [[ -n "$rows" ]] || { warn "$name has no source for $PLATFORM${BACKEND:+/$BACKEND}"; return 2; }
 
@@ -425,8 +452,18 @@ install_name() {
             pkg:*) ;;
             https://*) install_download "$name" "$version" "$source" "$sha" "$bins" ;;
             npm:*)
-                if [[ "$name" == codex ]] && command -v codex >/dev/null && [[ "$(command -v codex)" != "$TOOLS/"* ]]; then
-                    info "using existing Codex at $(command -v codex)"
+                existing=''
+                case "$name" in
+                    codex)
+                        if command -v codex >/dev/null && [[ "$(command -v codex)" != "$TOOLS/"* ]]; then
+                            existing="$(command -v codex)"
+                        fi ;;
+                    claude)
+                        existing="$(existing_outside_tools claude || true)" ;;
+                esac
+                if [[ -n "$existing" ]]; then
+                    if [[ "$name" == claude ]]; then retire_bun_claude; fi
+                    info "using existing $name at $existing"
                 else
                     bun install --global --exact "${source#npm:}@$version" >/dev/null
                 fi ;;
