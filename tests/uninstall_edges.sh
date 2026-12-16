@@ -224,10 +224,16 @@ for kernel in Linux Darwin; do
     mkdir -p "$home" "$old/skills" "$old/agents" "$launch" "$kit/pi"
     touch "$kit/pi/AGENTS.md"
     run link >/dev/null
+    runtime=arg0-linux
+    if [[ "$kernel" == Darwin ]]; then runtime=arg0-macos; fi
+    mkdir -p "$home/.codex/tmp/arg0"
+    touch "$home/.codex/tmp/arg0/personal"
     mkdir -p "$pi/agents" "$pi/extensions/subagent" "$pi/git/github.com/elijah-rou/pi-effort" "$root/tools/libexec"
     printf 'select\ttools\tcodex\nselect\ttools\tpi\n' >>"$root/state.tsv"
     link_kit >"$work/link.log" 2>&1 || fail "clean link failed: $(cat "$work/link.log")"
     [[ -f "$home/.codex/AGENTS.md" && -L "$pi/AGENTS.md" ]] || fail 'runtime guidance missing'
+    mkdir -p "$home/.codex/tmp/$runtime/codex-arg0"
+    touch "$home/.codex/tmp/$runtime/codex-arg0/.lock"
     [[ ! -e "$settings" && ! -L "$old/CLAUDE.md" ]] || fail 'fresh setup activated retired configuration'
     printf 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "medium"\n' >"$home/.codex/config.toml"
     printf 'own\t%s\n' "$home/.codex/config.toml" >>"$root/state.tsv"
@@ -340,6 +346,7 @@ JS
         [[ ! -f "$work/launchctl.log" ]] || fail 'launchctl touched on Linux'
     fi
     run uninstall --yes >"$work/uninstall.log" 2>&1 || fail "uninstall failed: $(cat "$work/uninstall.log")"
+    [[ ! -e "$home/.codex/tmp/$runtime" && -f "$home/.codex/tmp/arg0/personal" ]] || fail "incorrect Codex temporary directory cleanup for $kernel"
     [[ ! -e "$home/.codex/config.toml" ]] && grep -q personal "$home/.codex/persistent.config.toml" || fail 'incorrect profile ownership on uninstall'
     [[ "$(cat "$home/.config/pi/strategy-router.json")" == custom ]] || fail 'uninstall deleted restored user preferences'
     [[ -f "$settings" && -f "$old/preferences" && ! -e "$root" && -f "$launch/mine.plist" ]] || fail 'uninstall touched user resources'

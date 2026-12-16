@@ -554,7 +554,7 @@ install_codex_profile() {
 }
 
 step_codex() {
-    local kit="$TOOLS/agent-kit" home="${CODEX_HOME:-$HOME/.codex}" skills
+    local kit="$TOOLS/agent-kit" home="${CODEX_HOME:-$HOME/.codex}" skills runtime=arg0-linux
     ensure_agent_kit || return 1
     [[ -f "$kit/codex/AGENTS.md" ]] || return 1
     skills="$(node "$REPO/bin/kit-skills.mjs" "$kit")" || return 1
@@ -564,7 +564,8 @@ step_codex() {
         rm -f "$TOOLS/bin/codex" || return 1
     fi
     link_skill "$kit/codex/AGENTS.md" "$home/AGENTS.md" || return 1
-    if [[ ! -L "$home/tmp" ]]; then own "$home/tmp/arg0-linux" "$home/tmp/arg0"; fi
+    if [[ "$PLATFORM" == darwin-* ]]; then runtime=arg0-macos; fi
+    if [[ ! -L "$home/tmp" ]]; then own "$home/tmp/$runtime" "$home/tmp/arg0"; fi
     retire_codex_exports "$home" "$kit" "$skills" || return 1
     install_codex_profile "$home/config.toml" || return 1
     install_codex_profile "$home/persistent.config.toml" || return 1
