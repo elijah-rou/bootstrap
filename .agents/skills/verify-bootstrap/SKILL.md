@@ -11,14 +11,14 @@ Read [features/README.md](features/README.md) before driving. Drive everything t
 
 - **Surface:** the primary interface is `install.sh`: options, progress messages, exit status, and changes to the account. Installed shell/editor/agent configuration is secondary. `README.md` and `install.sh`'s command dispatch define the interface.
 - **Run:** no compilation or server; Bash syntax-check once at launch. `install.sh` starts the installer. Supported platforms are glibc Linux x86_64/aarch64 and Apple Silicon macOS. `catalog.tsv` pins downloads. `tests/container.sh` provisions prerequisites and calls `tests/roundtrip.sh`; `.github/workflows/validate.yml` defines the supported test matrix.
-- **Environment/auth/seed:** this recipe uses the already-local `node:24-bookworm` image (git, curl, tar, gzip, xz, unzip, Node, glibc). No credentials or application seed needed. The container account is `tester`, with `HOME=/var/tmp/tester`, `TERM=dumb`, and `LC_ALL=C`. Do not forward host credentials, SSH sockets, Docker sockets, or installer overrides. Product overrides include `BOOTSTRAP_ROOT`, `BOOTSTRAP_AGENT_KIT`, XDG paths, and `CLAUDE_CONFIG_DIR`; the default baseline leaves them unset. `tests/roundtrip.sh` seeds only a deliberately invalid gh token.
+- **Environment/auth/seed:** this recipe uses the already-local `node:24-trixie` image (git, curl, tar, gzip, xz, unzip, Node, glibc). No credentials or application seed needed. The container account is `tester`, with `HOME=/var/tmp/tester`, `TERM=dumb`, and `LC_ALL=C`. Do not forward host credentials, SSH sockets, Docker sockets, or installer overrides. Product overrides include `BOOTSTRAP_ROOT`, `BOOTSTRAP_AGENT_KIT`, XDG paths, and `CODEX_HOME`; the default baseline leaves them unset. `tests/roundtrip.sh` seeds only a deliberately invalid gh token.
 - **Drive:** reuse `tests/roundtrip.sh` and `tests/uninstall_edges.sh`. Unlike `tests/container.sh`'s anonymous foreground container, this recipe retains an explicitly owned container long enough for Doctor and evidence export. The container-only helper `scripts/inside.sh` has one mode per feature and adds side-effect assertions, not alternate installer behavior; the host CLI `scripts/verify.sh` owns the container lifecycle and evidence.
 - **Observe:** stdout, stderr/xtrace, statuses, source hashes, image identity, state.tsv, links, shell blocks, HOME checksums and package names/versions. No UI, port, or PTY is required for the covered noninteractive paths.
-- **Isolate:** each run has its own container, account, filesystem, label, and ID; no published ports and only the repository mounted read-only. Runs may coexist. Never attach to or remove an instance not started by this run. Recipe: `create-verification/references/cli-tui.md`.
+- **Isolate:** each run has its own container, account, filesystem, label, and ID; no published ports and only the repository mounted read-only. Runs may coexist. Never attach to or remove an instance not started by this run.
 
 ## Launch
 
-Requirements: reachable Docker daemon, the local `node:24-bookworm` image, Bash, Git, and shasum. Docker access needs no installer credentials.
+Requirements: reachable Docker daemon, the local `node:24-trixie` image, Bash, Git, and shasum. Docker access needs no installer credentials.
 
 ```bash
 .agents/skills/verify-bootstrap/scripts/verify.sh launch                     # offline: help, link, doctor, uninstall
@@ -86,4 +86,4 @@ It removes only the container recorded in `container.id`, after checking its `bo
 
 After changing the skill, run `shellcheck -x -P SCRIPTDIR --severity=warning .agents/skills/verify-bootstrap/scripts/*.sh` (CI's `scripts/validate` also checks both) and drive every target in fresh offline and bridge runs. Each feature file keeps the map's section shape (Sub-features, How to get to it, Driving it with Docker, Gotchas) and is linked from `features/README.md`.
 
-Use `maintain-verification` when commands, options, platform support, or proof conventions change. Known coverage gaps are tracked in the feature map, not silently promoted to passes.
+Update the test and its feature map together when behavior or evidence requirements change. Known coverage gaps are tracked in the feature map, not silently promoted to passes.

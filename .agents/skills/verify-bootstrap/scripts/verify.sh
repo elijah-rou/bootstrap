@@ -46,7 +46,7 @@ die() { printf 'verify.sh: %s\n' "$*" >&2; exit 1; }
 
 repo="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 runs="$repo/local/verification/bootstrap"
-image=node:24-bookworm
+image=node:24-trixie
 label=bootstrap.verify.run
 helper=/src/.agents/skills/verify-bootstrap/scripts/inside.sh
 sources=(install.sh catalog.tsv tests/roundtrip.sh tests/uninstall_edges.sh

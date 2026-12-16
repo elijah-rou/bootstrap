@@ -20,6 +20,10 @@ codex	tools	latest	any	-	npm:@openai/codex	codex
 codex	tools	-	any	-	step:codex	codex
 pi	tools	latest	any	-	npm:@earendil-works/pi-coding-agent	pi
 pi	tools	-	any	-	step:pi	pi
+opencode	tools	2.5.1	darwin-arm64	f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca	https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-darwin-arm64.zip	opencode
+opencode	tools	2.5.1	linux-aarch64	6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372	https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz	opencode
+opencode	tools	2.5.1	linux-x86_64	44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def	https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz	opencode
+opencode	tools	-	any	-	step:opencode	opencode
 herdr	tools	0.9.3	linux-x86_64	18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7	https://github.com/herdrdev/herdr/releases/download/v0.9.3/herdr-linux-x86_64	herdr
 herdr	tools	0.9.3	linux-aarch64	4de7aa3e25678812e92960de64f7c2aaa1bca1f0f80a3c5e559837e231e1f5c0	https://github.com/herdrdev/herdr/releases/download/v0.9.3/herdr-linux-aarch64	herdr
 herdr	tools	0.9.3	darwin-arm64	5173a3e0ae42d5d1ab7ebfa5d5e6329f7c3d23f8e1a3677c7ce3231da2884157	https://github.com/herdrdev/herdr/releases/download/v0.9.3/herdr-macos-aarch64	herdr
@@ -140,7 +144,5 @@ shellcheck	tools	0.11.0	linux-x86_64	b7af85e41cc99489dcc21d66c6d5f3685138f06d346
 shellcheck	tools	0.11.0	linux-aarch64	68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc	https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.gz	shellcheck
 shellcheck	tools	0.11.0	darwin-arm64	339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f	https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.gz	shellcheck
 claude	tools	latest	any	-	npm:@anthropic-ai/claude-code	claude
-claude	tools	-	any	-	step:claude	claude
 
-# Instructions, skills, Pi extensions, and Claude mods for the pi and claude selections.
-agent-kit	internal	c1282b07c5038bd4ab02c711fd36821e285ecd32	any	-	git:https://github.com/elijah-rou/agent-kit	-
+agent-kit	internal	e45f848278d5cd14d1b713cd50d3bc7f33be9409	any	-	git:https://github.com/elijah-rou/agent-kit	-

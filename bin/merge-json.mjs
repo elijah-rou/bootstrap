@@ -10,6 +10,11 @@ const substitutions = replacements.map((pair) => {
 	if (at < 1) throw new Error(`replacement must be TOKEN=VALUE: ${pair}`);
 	return [pair.slice(0, at), pair.slice(at + 1)];
 });
+const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
+for (const [token, value] of [...substitutions]) {
+  if (token === "@BOOTSTRAP_ROOT@") substitutions.push(["@BUN_SHELL@", quote(value + "/tools/bin/bun")]);
+  if (token === "@AGENT_KIT@") substitutions.push(["@GUARD_SHELL@", quote(value + "/agentic/tools/git-guard/cli.ts")]);
+}
 const substitute = (value) => {
 	if (typeof value === "string") return substitutions.reduce((text, [token, replacement]) => text.split(token).join(replacement), value);
 	if (Array.isArray(value)) return value.map(substitute);

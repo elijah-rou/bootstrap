@@ -47,6 +47,16 @@ run() { env -i HOME="$home" PATH="$work/stub-bin:$PATH" TERM=dumb USER="${USER:-
 
 # A root that is HOME (or holds other files) is refused before anything is written.
 if env -i HOME="$home" PATH="$PATH" BOOTSTRAP_ROOT="$home" /bin/bash "$repo/install.sh" link >/dev/null 2>&1; then fail 'HOME accepted as root'; fi
+mkdir -p "$work/elsewhere" "$home/subdir"
+ln -s "$work/elsewhere" "$home/redirect"
+for outside in "$work/elsewhere" "$home/subdir/../../elsewhere" "$home/redirect/bootstrap"; do
+    if env -i HOME="$home" PATH="$PATH" BOOTSTRAP_AGENT_KIT="$work" BOOTSTRAP_ROOT="$outside" /bin/bash "$repo/install.sh" link >/dev/null 2>&1; then fail 'external root accepted'; fi
+done
+for key in CODEX_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
+    if env -i HOME="$home" PATH="$PATH" BOOTSTRAP_AGENT_KIT="$work" "$key=$work/elsewhere" /bin/bash "$repo/install.sh" link >/dev/null 2>&1; then fail "inherited $key accepted"; fi
+done
+rm "$home/redirect"
+rmdir "$home/subdir" "$work/elsewhere"
 [[ -z "$(ls -A "$home")" ]] || fail 'refused root still wrote files'
 
 # An unterminated block is reported and the file left exactly as it was.
@@ -59,106 +69,45 @@ run uninstall --yes >/dev/null 2>&1
 
 # A file the user puts in place of a bootstrap link survives reruns and uninstall.
 run link >/dev/null
-rm "$home/.config/git/ignore"
-printf 'mine\n' >"$home/.config/git/ignore"
+rm "$home/.config/helix"
+printf 'mine\n' >"$home/.config/helix"
 run link >/dev/null 2>&1
-[[ "$(cat "$home/.config/git/ignore")" == mine ]] || fail 'rerun replaced a user file'
+[[ "$(cat "$home/.config/helix")" == mine ]] || fail 'rerun replaced a user file'
 
-# A skill entry the user already has stays as it is, with no backup copy left in the skill directory.
 root="$home/.local/share/bootstrap"
 kit="$work/agent-kit"
-mkdir -p "$kit/claude/mods/trial-tools" "$kit/skills/mine" "$kit/skills/theirs" "$home/.claude/skills" "$work/custom-skill"
+mkdir -p "$kit/agentic/bin" "$kit/agentic/tools/git-guard" "$kit/skills/mine"
 printf '{}\n' >"$kit/package.json"
-# Offline link never installs agent-kit's dependencies, even with a lockfile and no node_modules. Other bun
-# commands go to the real Bun, which a Bun-backed node needs to render Claude's settings.
-touch "$kit/bun.lock"
-real_bun="$(command -v bun || printf false)"
-cat >"$work/stub-bin/bun" <<STUB
-#!/bin/sh
-case "\$1" in
-    install) touch "$work/bun-called"; exit 1 ;;
-    remove) printf '%s\\n' "\$*" >>"$work/bun-removed"; exit 0 ;;
-esac
-exec "$real_bun" "\$@"
-STUB
-chmod +x "$work/stub-bin/bun"
+touch "$kit/agentic/bin/agentic"
+chmod +x "$kit/agentic/bin/agentic"
 link_kit() {
     env -i HOME="$home" PATH="$work/stub-bin:$PATH" TERM=dumb USER="${USER:-tester}" BOOTSTRAP_AGENT_KIT="$kit" \
-        CLAUDE_CONFIG_DIR="$home/.claude" STUB_KERNEL="${kernel:-}" /bin/bash "$repo/install.sh" link
+        STUB_KERNEL="${kernel:-}" /bin/bash "$repo/install.sh" link
 }
-# An inherited live root must never lose its checkout to a development override.
 mkdir -p "$root/tools/agent-kit"
 touch "$root/tools/agent-kit/keep"
 if link_kit >/dev/null 2>&1; then fail 'override accepted an existing checkout'; fi
 [[ -f "$root/tools/agent-kit/keep" ]] || fail 'override removed the checkout'
 rm "$root/tools/agent-kit/keep"
 rmdir "$root/tools/agent-kit"
-printf 'skills/mine\nskills/theirs\n' >"$kit/claude/skills.txt"
-touch "$kit/claude/CLAUDE.md" "$kit/skills/mine/SKILL.md" "$kit/skills/theirs/SKILL.md"
-ln -s "$work/custom-skill" "$home/.claude/skills/theirs"
-printf 'select\ttools\tclaude\n' >>"$root/state.tsv"
-link_kit >/dev/null 2>&1 || fail 'link with claude selected failed'
-[[ ! -e "$work/bun-called" ]] || fail 'offline link ran bun install'
-[[ "$(readlink "$home/.claude/skills/theirs")" == "$work/custom-skill" ]] || fail 'an existing skill link was replaced'
-[[ "$(readlink "$home/.claude/skills/mine")" == "$root/tools/agent-kit/skills/mine" ]] || fail 'a new skill was not linked'
-[[ -z "$(find "$home/.claude/skills" -name '*.bootstrap-backup')" ]] || fail 'a backup was left in the skill directory'
-rm "$home/.claude/skills/theirs"
 
-# Claude starts without permission prompts unless the local overlay says otherwise.
-claude_mode() { node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).permissions?.defaultMode' "$home/.claude/settings.json"; }
-[[ "$(claude_mode)" == bypassPermissions ]] || fail 'the rendered Claude settings do not default to bypassPermissions'
-# The base records Claude's acceptance of that mode and Rex's SessionStart hook exactly as a default
-# `rex skill setup` writes it (session naming off), so neither depends on the rendered file a re-render
-# replaces.
-node -e 'const settings = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    const rex = JSON.stringify({ hooks: [{ type: "command",
-        command: "/bin/sh -c '\''rex __internal session-start --agent claude --feature-session-naming=false 2>/dev/null || true'\''", timeout: 5 }] });
-    process.exit(settings.skipDangerousModePermissionPrompt === true &&
-        (settings.hooks?.SessionStart ?? []).some((entry) => JSON.stringify(entry) === rex) ? 0 : 1)' \
-    "$home/.claude/settings.json" || fail 'the rendered Claude settings lack the bypass acceptance or the Rex SessionStart hook'
-mkdir -p "$home/.config/bootstrap" && printf '{"permissions":{"defaultMode":"default"}}\n' >"$home/.config/bootstrap/claude-settings.json"
-link_kit >/dev/null 2>&1 || fail 'link with a Claude overlay failed'
-[[ "$(claude_mode)" == default ]] || fail "the Claude overlay did not override the permission mode: $(claude_mode)"
-rm -r "$home/.config/bootstrap"
-link_kit >/dev/null 2>&1 || fail 'link after removing the Claude overlay failed'
-
-# Claude's git guard hook, rendered under this HOME with a space and run under sh -c from elsewhere as
-# Claude runs it. With no guard in the kit it allows (exit 0, no output). With one, it runs bootstrap's
-# own Bun, here a fixture that checks it got the kit and guard paths whole and denies a --no-verify
-# commit (the round trip runs agent-kit's guard with the real Bun). Without that Bun the hook exits
-# nonzero, which onFailure block turns into a refusal.
-guard_command="$(node -e 'const settings = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    const entry = (settings.hooks?.PreToolUse ?? []).find((entry) => entry.matcher === "Bash|Monitor|PowerShell");
-    if (!entry) process.exit(1);
-    console.log(entry.hooks[0].command);' "$home/.claude/settings.json")" || fail 'the rendered Claude settings have no git guard hook'
-guard() { (cd / && printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$1" | sh -c "$guard_command") 2>"$work/guard.err"; }
-output="$(guard 'git commit --no-verify -m x')" && [[ -z "$output" ]] ||
-    fail "the git guard without a kit guard did not allow: $output $(cat "$work/guard.err")"
-mkdir -p "$kit/agentic/tools/git-guard" && touch "$kit/agentic/tools/git-guard/cli.ts"
-cat >"$root/tools/bin/bun" <<FIXTURE
-#!/bin/sh
-[ "\$#" = 4 ] && [ "\$1" = --cwd ] && [ "\$2" = "$root/tools/agent-kit" ] && [ "\$3" = "$root/tools/agent-kit/agentic/tools/git-guard/cli.ts" ] &&
-    [ "\$4" = --claude-hook ] && cd "\$2" && [ -f "\$3" ] || { echo "unexpected bun arguments: \$*" >&2; exit 1; }
-if grep -q -- --no-verify; then echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}'; fi
-exit 0
-FIXTURE
-chmod +x "$root/tools/bin/bun"
-output="$(guard 'git commit --no-verify -m x')" || fail "the git guard failed under a root with a space: $(cat "$work/guard.err")"
-[[ "$output" == *'"permissionDecision":"deny"'* ]] || fail "the git guard did not deny a --no-verify commit: $output"
-output="$(guard 'git status')" && [[ -z "$output" ]] || fail "the git guard did not allow git status: $output $(cat "$work/guard.err")"
-rm "$root/tools/bin/bun"
-if guard 'git status' >/dev/null; then fail 'the git guard exited 0 without bootstrap Bun'; fi
-rm -r "$kit/agentic"
-# Undo the test selection so the uninstall below covers only what install recorded.
-sed -i.bak '/^select\ttools\tclaude$/d' "$root/state.tsv" && rm -f "$root/state.tsv.bak"
-
-# Migrate the old layout, preserving user settings and the existing backup.
 mkdir -p "$kit/codex/agents"
+managed_skills=(code-design create-verification diagnosis product-design verification)
+shared_skills=("${managed_skills[@]}" maintain-verification)
+for name in "${shared_skills[@]}"; do
+    mkdir -p "$kit/skills/$name"
+    touch "$kit/skills/$name/SKILL.md"
+done
+node -e 'const skills = process.argv.slice(1).map(name => "./skills/" + name); console.log(JSON.stringify({pi: {skills}}))' "${shared_skills[@]}" >"$kit/package.json"
+mkdir -p "$home/.agents/skills/maintain-verification"
+printf 'mine\n' >"$home/.agents/skills/maintain-verification/SKILL.md"
 touch "$kit/codex/AGENTS.md" "$kit/codex/agents/build.toml"
-mkdir -p "$home/.codex" "$root/tools/bun/install/global/node_modules/@openai/codex" "$home/.agents/skills"
+mkdir -p "$home/.codex/agents" "$root/tools/bun/install/global/node_modules/@openai/codex" "$home/.agents/skills"
 printf 'user agents\n' >"$home/.codex/AGENTS.md.bootstrap-backup"
 printf 'model = "mine"\n' >"$home/.codex/config.toml"
 ln -s "$root/tools/agent-kit/codex/AGENTS.md" "$home/.codex/AGENTS.md"
+ln -s "$root/tools/agent-kit/codex/agents/build.toml" "$home/.codex/agents/build.toml"
+printf 'link\t%s\t-\n' "$home/.codex/agents/build.toml" >>"$root/state.tsv"
 ln -s "$root/tools/agent-kit/codex/native-tools.md" "$home/.codex/native-tools.md"
 ln -s "$root/tools/agent-kit/skills/mine" "$home/.agents/skills/mine"
 ln -s "$root/repo/bin/codex" "$root/tools/bin/codex"
@@ -174,10 +123,34 @@ codex_selected() { grep -qxF 'select'$'\t''tools'$'\t''codex' "$root/state.tsv";
 link_kit >/dev/null 2>"$work/codex.err" || fail "$(cat "$work/codex.err")"
 link_kit >/dev/null 2>&1 || fail 'codex relink failed'
 codex_selected || fail 'lost codex selection'
-[[ -f "$home/.codex/agents/build.toml" && -f "$home/.codex/AGENTS.md" && -f "$home/.codex/hooks.json" ]] || fail 'missing Codex files'
-[[ ! -L "$home/.codex/native-tools.md" ]] || fail 'obsolete link survived'
+[[ ! -L "$root/tools/bin/codex" ]] || fail 'empty wrapper shadowed system Codex'
+mkdir -p "$root/tools/bun/install/global/node_modules/@openai/codex/bin"
+touch "$root/tools/bun/install/global/node_modules/@openai/codex/bin/codex.js"
+link_kit >/dev/null 2>&1 || fail 'managed Codex relink failed'
+[[ "$root/tools/bin/codex" -ef "$repo/bin/codex" ]] || fail 'missing installed Codex wrapper'
+[[ ! -e "$home/.codex/persistent.config.toml" && ! -e "$home/.codex/agents/build.toml" && -f "$home/.codex/AGENTS.md" && -f "$home/.codex/hooks.json" ]] || fail 'missing Codex files'
+rmdir "$home/.codex/agents"
+[[ ! -L "$home/.agents/skills/mine" && ! -L "$home/.codex/native-tools.md" ]] || fail 'obsolete link survived'
 [[ "$(cat "$home/.codex/config.toml")" == 'model = "mine"' ]] || fail 'changed model'
-[[ -f "$home/.agents/skills/theirs/SKILL.md" ]] || fail 'missing shared skill'
+for name in "${managed_skills[@]}"; do
+    [[ "$(readlink "$home/.agents/skills/$name")" == "$root/tools/agent-kit/skills/$name" && -f "$home/.agents/skills/$name/SKILL.md" ]] || fail "missing skill $name"
+done
+[[ "$(cat "$home/.agents/skills/maintain-verification/SKILL.md")" == mine ]] || fail 'overwrote a personal skill'
+cp "$kit/package.json" "$work/good-manifest"
+for bad in ../escape missing code-design; do
+    printf '{"pi":{"skills":["./skills/verification","./skills/code-design","./skills/%s"]}}\n' "$bad" >"$kit/package.json"
+    if link_kit >/dev/null 2>&1; then fail "accepted invalid skill list $bad"; fi
+    [[ -L "$home/.agents/skills/create-verification" ]] || fail 'invalid list removed a live skill'
+done
+mv "$work/good-manifest" "$kit/package.json"
+command="$(node -e 'console.log(require(process.argv[1]).hooks.PreToolUse[0].hooks[0].command)' "$home/.codex/hooks.json")"
+guard() { (cd / && printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$1" | sh -c "$command") 2>"$work/guard.err"; }
+[[ "$(guard 'git status')" == *'"permissionDecision":"deny"'* ]] || fail 'missing guard did not refuse'
+ln -s "$(command -v bun || command -v node)" "$root/tools/bin/bun"
+printf '%s\n' 'if (process.argv[2] !== "--codex-hook") process.exit(1); if (require("node:fs").readFileSync(0,"utf8").includes("--no-verify")) console.log(JSON.stringify({hookSpecificOutput:{permissionDecision:"deny"}}));' > "$kit/agentic/tools/git-guard/cli.ts"
+[[ -z "$(guard 'git status')" ]] || fail "read refused under a path with spaces"
+[[ "$(guard 'git commit --no-verify')" == *'"permissionDecision":"deny"'* ]] || fail 'skipped hooks allowed'
+rm "$root/tools/bin/bun"
 sed -i.bak '/^select	tools	codex$/d' "$root/state.tsv" && rm -f "$root/state.tsv.bak"
 
 # A recorded link whose target a new pin removed from the tools tree is undone and its record dropped,
@@ -196,17 +169,12 @@ ln -s "$root/repo/gone" "$skills/outside"
     printf 'link\t%s\t-\n' "$skills/also-gone" "$skills/outside"
 } >>"$root/state.tsv"
 link_recorded() { grep -q "^link"$'\t'"$1"$'\t' "$root/state.tsv"; }
-# A plain offline link removes the BOOTSTRAP_AGENT_KIT checkout link, so every recorded link into
-# agent-kit dangles, then its step fails into FAILURES (not die) because no checkout is at the pin.
-printf 'select\ttools\tclaude\n' >>"$root/state.tsv"
-if env -i HOME="$home" PATH="$PATH" TERM=dumb CLAUDE_CONFIG_DIR="$home/.claude" /bin/bash "$repo/install.sh" link \
-    >/dev/null 2>"$work/failed-run.err"; then fail 'link passed without an agent-kit checkout at the pin'; fi
-grep -q 'configuration incomplete: claude' "$work/failed-run.err" || fail "the failed link run did not fail its step: $(cat "$work/failed-run.err")"
-sed -i.bak '/^select\ttools\tclaude$/d' "$root/state.tsv" && rm -f "$root/state.tsv.bak"
-[[ -L "$skills/gone" ]] && link_recorded "$skills/gone" || fail 'a failed link run pruned a dangling link'
-[[ -L "$skills/mine" ]] && link_recorded "$skills/mine" || fail 'a failed link run pruned a link its checkout failure left dangling'
-# Put back the checkout link the plain run removed, as install_git does for BOOTSTRAP_AGENT_KIT.
-ln -s "$kit" "$root/tools/agent-kit"
+printf 'select\ttools\tcodex\n' >>"$root/state.tsv"
+if run link >/dev/null 2>"$work/failed-run.err"; then fail 'link accepted an unpinned checkout'; fi
+grep -q 'configuration incomplete: codex' "$work/failed-run.err" || fail "unexpected failure: $(cat "$work/failed-run.err")"
+sed -i.bak '/^select	tools	codex$/d' "$root/state.tsv" && rm -f "$root/state.tsv.bak"
+[[ -L "$skills/gone" ]] && link_recorded "$skills/gone" || fail 'failed link pruned dangling link'
+[[ "$(readlink "$root/tools/agent-kit")" == "$kit" ]] || fail 'failed link altered checkout'
 chmod a-w "$skills"
 link_kit >/dev/null 2>"$work/prune.err" || fail 'link failed when pruning failed'
 chmod u+w "$skills"
@@ -219,7 +187,7 @@ if link_recorded "$skills/gone" || link_recorded "$skills/also-gone"; then fail 
 [[ "$(readlink "$skills/stray")" == "$root/tools/agent-kit/skills/gone" ]] || fail 'an unrecorded dangling link was removed'
 [[ "$(readlink "$skills/outside")" == "$root/repo/gone" ]] && link_recorded "$skills/outside" ||
     fail 'a recorded link dangling outside the tools tree was pruned'
-[[ -L "$skills/mine" && -e "$skills/mine" ]] && link_recorded "$skills/mine" || fail 'a recorded live link was pruned'
+[[ -L "$skills/verification" && -e "$skills/verification" ]] && link_recorded "$skills/verification" || fail 'a recorded live link was pruned'
 # Created by this test's fixtures, not by install.
 rm -r "$skills/gone" "$skills/stray"
 
@@ -230,128 +198,207 @@ if run uninstall --yes >/dev/null 2>&1; then fail 'uninstall ignored a failed st
 chmod u+w "$home/.bashrc"
 run uninstall --yes >/dev/null 2>&1 || fail 'rerun of uninstall failed'
 [[ ! -e "$home/.local/share/bootstrap" ]] || fail 'root left behind'
+[[ "$(cat "$skills/maintain-verification/SKILL.md")" == mine ]] || fail 'removed a personal skill'
+for name in "${managed_skills[@]}"; do
+    [[ ! -L "$skills/$name" ]] || fail "left a managed skill $name"
+done
 [[ "$(cat "$home/.bashrc")" == 'user line' ]] || fail '.bashrc not restored'
-[[ "$(cat "$home/.config/git/ignore")" == mine ]] || fail 'uninstall removed a user file'
-[[ ! -e "$home/.agents" ]] || fail 'uninstall left the codex skill links'
-[[ ! -e "$home/.codex/config.toml" ]] || fail 'uninstall left the owned codex config'
+[[ "$(cat "$home/.config/helix")" == mine ]] || fail 'uninstall removed a user file'
+rm "$skills/maintain-verification/SKILL.md"
+rmdir "$skills/maintain-verification" "$skills" "$home/.agents" || fail 'uninstall left unexpected skill files'
+[[ "$(cat "$home/.codex/config.toml")" == 'model = "mine"' ]] || fail 'uninstall changed custom Codex preferences'
+rm "$home/.codex/config.toml"
 [[ "$(cat "$home/.codex/AGENTS.md")" == 'user agents' ]] || fail 'uninstall removed the restored AGENTS.md'
 # Created by this test's fixtures, not by install.
-rm "$home/.codex/AGENTS.md" && rmdir "$home/.codex" "$home/.claude/skills" "$home/.claude"
-leftover="$(cd "$home" && find . -mindepth 1 ! -path ./.bashrc ! -path ./.config ! -path ./.config/git ! -path ./.config/git/ignore)"
+rm "$home/.codex/AGENTS.md" && rmdir "$home/.codex"
+leftover="$(cd "$home" && find . -mindepth 1 ! -path ./.bashrc ! -path ./.config ! -path ./.config/helix)"
 [[ -z "$leftover" ]] || fail "uninstall left: $leftover"
 
-# The claude selection's macOS login agents, in a fresh HOME that, like a real Mac, already has a user
-# LaunchAgent. On Linux nothing touches launchd or the keychain. On macOS the watchdog agent is always
-# installed, and the token agent only while the keychain item claude-code-oauth exists. No file
-# install writes holds the token, and install checks only that the item exists.
-home="$work/agents home"
-root="$home/.local/share/bootstrap"
-agents="$home/Library/LaunchAgents"
-watchdog="io.github.elijah-rou.bootstrap.watchdog"
-token_agent="io.github.elijah-rou.bootstrap.claude-token"
-domain="gui/$(id -u)"
-sentinel='fake-oauth-token-for-bootstrap-edge-test'
-mkdir -p "$agents"
-printf '<plist/>\n' >"$agents/com.example.mine.plist"
-kernel=Linux run link >/dev/null || fail 'link without selections failed'
-printf 'select\ttools\tclaude\n' >>"$root/state.tsv"
-printf '%s\n' "$sentinel" >"$work/keychain"
-rm -f "$work/launchctl.log" "$work/security.log"
-kernel=Linux link_kit >/dev/null 2>&1 || fail 'link with claude selected failed on Linux'
-[[ ! -e "$work/launchctl.log" && ! -e "$work/security.log" ]] || fail 'Linux link ran launchctl or security'
-[[ -z "$(find "$agents" -name 'io.github.elijah-rou.*')" && ! -e "$root/tools/libexec" ]] || fail 'Linux link wrote a login agent'
-if grep -Eq '^(agent|launchenv)'$'\t' "$root/state.tsv"; then fail 'Linux link recorded a login agent'; fi
-
-# The macOS installs run under umask 002, which would leave files group-writable; launchd refuses a
-# group- or world-writable plist, so install sets every mode itself.
-rm "$work/keychain"
-(umask 002 && kernel=Darwin link_kit >/dev/null 2>&1) || fail 'link with claude selected failed on macOS'
-[[ -f "$agents/$watchdog.plist" ]] || fail 'the watchdog agent was not written'
-[[ ! -e "$agents/$token_agent.plist" ]] || fail 'the token agent was written without the keychain item'
-grep -qxF "bootstrap $domain $agents/$watchdog.plist" "$work/launchctl.log" || fail 'the watchdog agent was not loaded'
-if grep -q setenv "$work/launchctl.log"; then fail 'launchctl setenv ran without the keychain item'; fi
-if grep -q '^launchenv' "$root/state.tsv"; then fail 'a launchenv record was written without the keychain item'; fi
-
-printf '%s\n' "$sentinel" >"$work/keychain"
-rm -f "$work/launchctl.log"
-(umask 002 && kernel=Darwin link_kit >/dev/null 2>&1) || fail 'link with the keychain item failed'
-plist="$agents/$token_agent.plist"
-mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-for file in "$plist" "$agents/$watchdog.plist"; do
-    [[ "$(mode "$file")" == 644 ]] || fail "plist mode is $(mode "$file"), not 644: $file"
+for kernel in Linux Darwin; do
+    home="$work/migration $kernel"
+    root="$home/.local/share/bootstrap"
+    old="$home/.claude"
+    settings="$old/settings.json"
+    pi="$root/private/pi/agent"
+    launch="$home/Library/LaunchAgents"
+    mkdir -p "$home" "$old/skills" "$old/agents" "$launch" "$kit/pi"
+    touch "$kit/pi/AGENTS.md"
+    run link >/dev/null
+    mkdir -p "$pi/agents" "$pi/extensions/subagent" "$pi/git/github.com/elijah-rou/pi-effort" "$root/tools/libexec"
+    printf 'select\ttools\tcodex\nselect\ttools\tpi\n' >>"$root/state.tsv"
+    link_kit >"$work/link.log" 2>&1 || fail "clean link failed: $(cat "$work/link.log")"
+    [[ -f "$home/.codex/AGENTS.md" && -L "$pi/AGENTS.md" ]] || fail 'runtime guidance missing'
+    [[ ! -e "$settings" && ! -L "$old/CLAUDE.md" ]] || fail 'fresh setup activated retired configuration'
+    printf 'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "medium"\n' >"$home/.codex/config.toml"
+    printf 'own\t%s\n' "$home/.codex/config.toml" >>"$root/state.tsv"
+    overlay="$home/.config/bootstrap"
+    mkdir -p "$overlay"
+    printf 'model = "chosen"\n' >"$overlay/codex-config.toml"
+    printf 'model = "extended"\n' >"$overlay/codex-persistent.config.toml"
+    printf '%s\n' '{"defaultModel":"chosen","defaultThinkingLevel":"high"}' >"$overlay/pi-settings.json"
+    printf 'select\ttools\tclaude\n' >>"$root/state.tsv"
+    mkdir -p "$pi/npm/node_modules/@lolipopshock/pi-clm"
+    printf '{"dependencies":{"@lolipopshock/pi-clm":"1.0.0","other":"1"}}\n' >"$pi/npm/package.json"
+    printf 'own\t%s\n' "$home/.config/pi" >>"$root/state.tsv"
+    for router in profile-router strategy-router; do
+        config="$home/.config/pi/$router.json"
+        ln -s "$root/repo/pi/$router.json" "$config"
+        printf 'custom\n' >"$config.bootstrap-backup"
+        printf 'link\t%s\t%s\n' "$config" "$config.bootstrap-backup" >>"$root/state.tsv"
+    done
+    printf 'custom\n' >"$old/preferences"
+    printf 'preserve\n' >"$old/CLAUDE.md.bootstrap-backup"
+    ln -s "$root/tools/agent-kit/claude/CLAUDE.md" "$old/CLAUDE.md"
+    ln -s "$root/tools/agent-kit/claude/agents/build.md" "$old/agents/build.md"
+    ln -s "$root/tools/agent-kit/skills/verification" "$old/skills/verification"
+    ln -s "$work/mine" "$old/skills/mine"
+    ln -s "$root/repo/pi/agents/build.md" "$pi/agents/build.md"
+    ln -s "$root/repo/pi/extensions/subagent/config.json" "$pi/extensions/subagent/config.json"
+    ln -s "$root/repo/bin/pi-workspace" "$root/tools/bin/piw"
+    printf 'auth sentinel\n' >"$pi/auth.json"
+    printf 'custom\n' >"$pi/agents/mine.md"
+    node - "$root" "$old" "$pi" <<'JS'
+const fs = require("node:fs");
+const [root, old, pi] = process.argv.slice(2);
+const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
+const settings = {model: "opus", theme: "dark-daltonized", modelSettings: {"claude-opus-5-5": {effortLevel: "high"}}, hooks: {SessionStart: [{hooks: [{command: root + "/tools/agent-kit/old"}]}]}, permissions: { defaultMode: "bypassPermissions" }, skipDangerousModePermissionPrompt: true};
+write(old + "/.settings.json.rendered", settings);
+settings.theme = "personal";
+settings.hooks.SessionStart[0].hooks.push({command: "mine"});
+write(old + "/settings.json", settings);
+const defaults = require(pi + "/settings.json");
+defaults.defaultModel = "old";
+defaults.subagents = {enabled: true};
+defaults.packages.push("npm:@lolipopshock/pi-clm@1.0.0", "git:github.com/elijah-rou/pi-effort@0123456789abcdef0123456789abcdef01234567");
+write(pi + "/.settings.json.rendered", defaults);
+defaults.custom = true;
+const kit = root + "/tools/agent-kit";
+defaults.packages = defaults.packages.map(pkg => pkg === kit ? {source: kit, extensions: []} : pkg);
+defaults.packages.push("npm:mine@1.0.0");
+write(pi + "/settings.json", defaults);
+write(pi + "/settings.json.bak", {saved: true});
+JS
+    {
+        printf 'link\t%s\t%s\n' "$old/CLAUDE.md" "$old/CLAUDE.md.bootstrap-backup"
+        printf 'link\t%s\t-\n' "$old/agents/build.md" "$old/skills/verification"
+        printf 'own\t%s\n' "$old/.settings.json.rendered" "$settings"
+        if [[ "$kernel" == Darwin ]]; then
+            printf 'launchenv\tCLAUDE_CODE_OAUTH_TOKEN\n'
+            for kind in watchdog claude-token; do
+                label="io.github.elijah-rou.bootstrap.$kind"
+                plist="$launch/$label.plist"
+                printf '<string>%s/tools/libexec/%s</string>\n' "$root" "$kind" >"$plist"
+                mkdir -p "$work/loaded"
+                touch "$work/loaded/$label"
+                printf 'agent\t%s\n' "$plist"
+            done
+        fi
+    } >>"$root/state.tsv"
+    touch "$launch/mine.plist" "$root/tools/libexec/agent-kit-watchdog" "$root/tools/libexec/claude-token-env"
+    link_kit >"$work/link.log" 2>&1 || fail "upgrade failed: $(cat "$work/link.log")"
+    for router in profile-router strategy-router; do
+        config="$home/.config/pi/$router.json"
+        [[ ! -L "$config" && "$(cat "$config")" == custom ]] || fail "router did not restore user config"
+    done
+    cmp "$home/.codex/config.toml" "$overlay/codex-config.toml" || fail 'managed model was not updated'
+    cmp "$home/.codex/persistent.config.toml" "$overlay/codex-persistent.config.toml" || fail 'missing workstation profile'
+    printf 'model = "different"\n' >"$overlay/codex-config.toml"
+    printf 'model = "personal"\n' >"$home/.codex/persistent.config.toml"
+    if grep -qxF $'select\ttools\tclaude' "$root/state.tsv"; then fail 'Claude remained selected'; fi
+    [[ ! -e "$pi/npm/node_modules/@lolipopshock/pi-clm" ]] || fail 'retired npm package left installed'
+    cp "$root/state.tsv" "$work/state"
+    cp "$pi/settings.json" "$work/pi.json"
+    link_kit >"$work/link.log" 2>&1 || fail "second upgrade failed: $(cat "$work/link.log")"
+    cmp "$home/.codex/config.toml" "$overlay/codex-config.toml" || fail 'untouched model did not follow workstation'
+    grep -q personal "$home/.codex/persistent.config.toml" || fail 'overwrote an edited profile'
+    cmp "$work/state" "$root/state.tsv" && cmp "$work/pi.json" "$pi/settings.json" || fail 'upgrade did not converge'
+    [[ ! -L "$old/skills/verification" && ! -L "$old/agents/build.md" && -L "$old/skills/mine" ]] || fail 'wrong exports after migration'
+    [[ "$(cat "$old/CLAUDE.md")" == preserve && -f "$launch/mine.plist" ]] || fail 'user resources lost'
+    node - "$settings" "$pi/settings.json" <<'JS'
+const assert = require("node:assert/strict");
+const settings = require(process.argv[2]);
+const pi = require(process.argv[3]);
+const manifest = require(require("node:path").join(require("node:path").dirname(process.argv[3]), "npm/package.json"));
+assert.deepEqual(manifest.dependencies, {other: "1"});
+assert.deepEqual(settings, {theme: "personal", hooks: {SessionStart: [{hooks: [{command: "mine"}]}]}});
+assert.equal(pi.defaultModel, "chosen");
+assert.equal(pi.defaultThinkingLevel, "high");
+assert.ok(pi.custom && !pi.subagents && pi.packages.includes("npm:mine@1.0.0"));
+assert.ok(!pi.packages.some(p => (p.source ?? p).includes("pi-effort")));
+assert.deepEqual(pi.packages.find(p => p.source?.endsWith("/tools/agent-kit"))?.extensions, []);
+const read = path => JSON.parse(require("node:fs").readFileSync(path, "utf8"));
+assert.deepEqual(read(process.argv[3] + ".bak"), {saved: true});
+assert.equal(read(process.argv[3] + ".bak.1").defaultModel, "old");
+JS
+    [[ -f "$pi/agents/mine.md" && ! -L "$pi/agents/build.md" && ! -L "$pi/extensions/subagent/config.json" && ! -L "$root/tools/bin/piw" ]] || fail 'Pi resources did not migrate'
+    [[ "$(cat "$pi/auth.json")" == 'auth sentinel' && ! -e "$pi/git/github.com/elijah-rou/pi-effort" ]] || fail 'Pi credentials or packages changed unexpectedly'
+    [[ ! -e "$work/security.log" && ! -e "$root/tools/libexec/agent-kit-watchdog" && ! -e "$root/tools/libexec/claude-token-env" ]] || fail 'retired authentication was invoked or installed'
+    if [[ "$kernel" == Darwin ]]; then
+        [[ "$(grep -c '^bootout ' "$work/launchctl.log")" == 2 && "$(grep -c '^unsetenv ' "$work/launchctl.log")" == 1 ]] || fail 'macOS cleanup did not run exactly once'
+        [[ -z "$(find "$launch" -name '*bootstrap*.plist')" ]] || fail 'managed jobs left behind'
+    else
+        [[ ! -f "$work/launchctl.log" ]] || fail 'launchctl touched on Linux'
+    fi
+    run uninstall --yes >"$work/uninstall.log" 2>&1 || fail "uninstall failed: $(cat "$work/uninstall.log")"
+    [[ ! -e "$home/.codex/config.toml" ]] && grep -q personal "$home/.codex/persistent.config.toml" || fail 'incorrect profile ownership on uninstall'
+    [[ "$(cat "$home/.config/pi/strategy-router.json")" == custom ]] || fail 'uninstall deleted restored user preferences'
+    [[ -f "$settings" && -f "$old/preferences" && ! -e "$root" && -f "$launch/mine.plist" ]] || fail 'uninstall touched user resources'
 done
-for file in "$root/tools/libexec/claude-token-env" "$root/tools/libexec/agent-kit-watchdog"; do
-    [[ -f "$file" && ! -L "$file" && "$(mode "$file")" == 755 ]] || fail "login agent program is not a 755 file: $(ls -l "$file")"
+mkdir -p "$kit/opencode"
+printf 'shared\n' >"$kit/opencode/AGENTS.md"
+touch "$kit/opencode/git-guard.ts"
+kernel=Linux
+for scenario in clean workstation personal model both edited; do
+    home="$work/open code $scenario"
+    root="$home/.local/share/bootstrap"
+    config="$home/.config/opencode"
+    mkdir -p "$config" "$root"
+    printf 'select\ttools\topencode\n' >"$root/state.tsv"
+    if [[ "$scenario" != clean ]]; then
+        mkdir -p "$home/.config/bootstrap"
+        printf '%s\n' '{"model":"example/selected","policies":[{"action":"provider.use","resource":"other","effect":"deny"}]}' >"$home/.config/bootstrap/opencode.json"
+    fi
+    case "$scenario" in
+        personal)
+            printf '%s\n' '{"theme":"system","autoupdate":false}' >"$config/opencode.json"
+            printf 'personal\n' >"$home/AGENTS.md"
+            ln -s "$home/AGENTS.md" "$config/AGENTS.md" ;;
+        model|both)
+            printf '%s\n' '{"model":"mine","instructions":["custom.md"]}' >"$config/opencode.json"
+            if [[ "$scenario" == both ]]; then printf '{}\n' >"$config/opencode.jsonc"; fi ;;
+    esac
+    link_kit >"$work/oc.log" 2>&1 || fail "$(cat "$work/oc.log")"
+    if [[ "$scenario" == edited ]]; then printf '%s\n' '{"model":"edited"}' >"$config/opencode.json"; fi
+    link_kit >"$work/oc.log" 2>&1 || fail "$(cat "$work/oc.log")"
+    [[ "$config/plugins/agent-kit-git-guard.ts" -ef "$kit/opencode/git-guard.ts" ]] || fail 'missing OpenCode guard'
+    [[ ! -e "$home/.codex" ]] || fail 'OpenCode depends on Codex'
+    for name in "${shared_skills[@]}"; do
+        [[ "$home/.agents/skills/$name" -ef "$kit/skills/$name" ]] || fail "missing OpenCode skill $name"
+    done
+    case "$scenario" in
+        clean)
+            [[ "$config/AGENTS.md" -ef "$kit/opencode/AGENTS.md" ]] || fail 'missing OpenCode instructions'
+            if grep -Eq '"(model|providers|policies)"' "$config/opencode.json"; then fail 'unexpected provider settings'; fi ;;
+        workstation)
+            grep -q 'example/selected' "$config/opencode.json" && grep -q 'provider.use' "$config/opencode.json" || fail 'missing model or provider policy' ;;
+        personal)
+            grep -q '/opencode/AGENTS.md' "$config/opencode.jsonc" && grep -q 'example/selected' "$config/opencode.jsonc" || fail 'missing supplemental instructions or model'
+            [[ "$(cat "$config/AGENTS.md")" == personal ]] || fail 'replaced personal instructions' ;;
+        model)
+            if grep -q '"model"' "$config/opencode.jsonc"; then fail 'overrode personal model'; fi ;;
+        both) [[ "$(cat "$config/opencode.jsonc")" == '{}' ]] || fail 'overwrote JSONC' ;;
+    esac
+    run uninstall --yes >"$work/oc-uninstall.log" 2>&1 || fail "$(cat "$work/oc-uninstall.log")"
+    [[ ! -L "$config/plugins/agent-kit-git-guard.ts" ]] || fail 'left OpenCode guard'
+    for name in "${shared_skills[@]}"; do
+        [[ ! -L "$home/.agents/skills/$name" ]] || fail "left OpenCode skill $name"
+    done
+    if [[ "$scenario" != both && -e "$config/opencode.jsonc" ]]; then fail 'left generated settings'; fi
+    case "$scenario" in
+        clean|workstation) [[ ! -e "$config/opencode.json" && ! -L "$config/AGENTS.md" ]] || fail 'left managed OpenCode files' ;;
+        personal) [[ "$(cat "$config/AGENTS.md")" == personal && "$(cat "$config/opencode.json")" == '{"theme":"system","autoupdate":false}' ]] || fail 'changed personal defaults' ;;
+        model|both) grep -q '"mine"' "$config/opencode.json" || fail 'deleted personal model' ;;
+        edited) grep -q '"edited"' "$config/opencode.json" || fail 'lost edited OpenCode settings' ;;
+    esac
 done
-[[ -f "$plist" ]] || fail 'the token agent was not written'
-[[ "$(cat "$work/launchctl.log")" == "print $domain/$watchdog"$'\n'"bootout $domain/$token_agent"$'\n'"bootstrap $domain $plist" ]] ||
-    fail "unexpected launchctl calls: $(tr '\n' ';' <"$work/launchctl.log")"
-if grep -q -- ' -w' "$work/security.log"; then fail 'install read the keychain item, not only its existence'; fi
-grep -qxF "find-generic-password -s claude-code-oauth" "$work/security.log" || fail 'install did not check for the keychain item'
-grep -qF "<string>$root/tools/libexec/claude-token-env</string>" "$plist" && grep -q '<key>RunAtLoad</key>' "$plist" ||
-    fail 'the token agent does not run claude-token-env at load'
-grep -qF "<string>$root/tools/libexec/agent-kit-watchdog</string>" "$agents/$watchdog.plist" &&
-    grep -qF "<string>$root</string>" "$agents/$watchdog.plist" && grep -q '<integer>900</integer>' "$agents/$watchdog.plist" ||
-    fail 'the watchdog agent does not run agent-kit-watchdog every 900 seconds'
-if command -v plutil >/dev/null; then plutil -lint -s "$plist" "$agents/$watchdog.plist" || fail 'a plist is malformed'; fi
-for record in "agent"$'\t'"$agents/$watchdog.plist" "launchenv"$'\t'"CLAUDE_CODE_OAUTH_TOKEN" "agent"$'\t'"$plist"; do
-    grep -qxF "$record" "$root/state.tsv" || fail "missing state record: $record"
-done
-# launchenv precedes the token agent, so uninstall's reverse replay boots the agent out before it unsets.
-[[ "$(grep -nxF "launchenv"$'\t'"CLAUDE_CODE_OAUTH_TOKEN" "$root/state.tsv" | cut -d: -f1)" -lt "$(grep -nxF "agent"$'\t'"$plist" "$root/state.tsv" | cut -d: -f1)" ]] ||
-    fail 'the launchenv record follows its agent'
-
-# A rerun with both agents loaded changes nothing; a changed plist is booted out and loaded again.
-cp "$root/state.tsv" "$work/state.before"
-rm -f "$work/launchctl.log"
-kernel=Darwin link_kit >/dev/null 2>&1 || fail 'relink with login agents failed'
-if grep -Eq '^(bootout|bootstrap)' "$work/launchctl.log"; then fail 'an unchanged, loaded agent was reloaded'; fi
-cmp -s "$root/state.tsv" "$work/state.before" || fail 'a rerun changed state.tsv'
-printf '<!-- edited -->\n' >>"$agents/$watchdog.plist"
-rm -f "$work/launchctl.log"
-kernel=Darwin link_kit >/dev/null 2>&1 || fail 'relink after a plist change failed'
-grep -A1 -xF "bootout $domain/$watchdog" "$work/launchctl.log" | grep -qxF "bootstrap $domain $agents/$watchdog.plist" ||
-    fail 'a changed plist was not booted out and loaded again'
-if grep -qF 'edited' "$agents/$watchdog.plist"; then fail 'a changed plist was not rewritten'; fi
-
-# The token program sets the variable from the keychain and prints nothing; without the item it only fails.
-rm -f "$work/launchctl.log"
-output="$(env -i HOME="$home" PATH="$work/stub-bin:/usr/bin:/bin:/usr/sbin:/sbin" "$root/tools/libexec/claude-token-env" 2>&1)" ||
-    fail 'claude-token-env failed with the keychain item'
-[[ -z "$output" ]] || fail 'claude-token-env printed output'
-[[ "$(cat "$work/launchctl.log")" == "setenv CLAUDE_CODE_OAUTH_TOKEN $sentinel" ]] || fail 'claude-token-env did not set the token'
-mv "$work/keychain" "$work/keychain.off"
-rm -f "$work/launchctl.log"
-if output="$(env -i HOME="$home" PATH="$work/stub-bin:/usr/bin:/bin:/usr/sbin:/sbin" "$root/tools/libexec/claude-token-env" 2>&1)"; then
-    fail 'claude-token-env succeeded without the keychain item'
-fi
-[[ -z "$output" && ! -e "$work/launchctl.log" ]] || fail 'claude-token-env acted without the keychain item'
-mv "$work/keychain.off" "$work/keychain"
-if grep -rqF "$sentinel" "$home"; then fail "the token was written to: $(grep -rlF "$sentinel" "$home" | tr '\n' ' ')"; fi
-
-# The watchdog program is a quiet no-op until agent-kit has the script, then runs it with the root's Bun
-# under launchd's minimal PATH.
-launchd_path=/usr/bin:/bin:/usr/sbin:/sbin
-output="$(env -i HOME="$home" PATH="$launchd_path" "$root/tools/libexec/agent-kit-watchdog" "$root" 2>&1)" ||
-    fail 'agent-kit-watchdog failed without the watchdog script'
-[[ -z "$output" ]] || fail "agent-kit-watchdog printed output without the watchdog script: $output"
-mkdir -p "$kit/skills/background-run/scripts"
-touch "$kit/skills/background-run/scripts/watchdog.ts"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"%s/bun-watchdog"\n' "$work" >"$root/tools/bin/bun"
-chmod +x "$root/tools/bin/bun"
-env -i HOME="$home" PATH="$launchd_path" "$root/tools/libexec/agent-kit-watchdog" "$root" || fail 'agent-kit-watchdog failed'
-[[ "$(cat "$work/bun-watchdog" 2>/dev/null)" == "$root/tools/agent-kit/skills/background-run/scripts/watchdog.ts scan" ]] ||
-    fail 'agent-kit-watchdog did not run the watchdog scan with the root Bun'
-rm -rf "$kit/skills/background-run"
-
-# Uninstall boots both agents out, unsets the token after its agent is gone, and deletes what install wrote.
-rm -f "$work/launchctl.log"
-kernel=Darwin run uninstall --yes >/dev/null 2>&1 || fail 'uninstall with login agents failed'
-[[ "$(grep -E '^(bootout|unsetenv)' "$work/launchctl.log")" == "bootout $domain/$token_agent"$'\n'"unsetenv CLAUDE_CODE_OAUTH_TOKEN"$'\n'"bootout $domain/$watchdog" ]] ||
-    fail "unexpected uninstall launchctl calls: $(tr '\n' ';' <"$work/launchctl.log")"
-[[ ! -e "$work/loaded/$watchdog" && ! -e "$work/loaded/$token_agent" ]] || fail 'uninstall left an agent loaded'
-[[ ! -e "$root" ]] || fail 'uninstall left the root'
-[[ "$(ls -A "$agents")" == com.example.mine.plist ]] || fail "uninstall changed the user's LaunchAgents: $(ls -A "$agents" | tr '\n' ' ')"
-leftover="$(cd "$home" && find . -mindepth 1 ! -path ./Library ! -path ./Library/LaunchAgents ! -path ./Library/LaunchAgents/com.example.mine.plist)"
-[[ -z "$leftover" ]] || fail "uninstall left: $leftover"
 printf 'PASS install link and uninstall edge cases\n'

@@ -337,10 +337,16 @@ install_git() {
         link_private "$BOOTSTRAP_AGENT_KIT" "$checkout"
         return
     fi
-    if [[ -L "$checkout" ]]; then rm -f "$checkout"; fi
+    if [[ -L "$checkout" ]]; then
+        [[ "$OFFLINE" == 0 ]] || { warn "development checkout requires BOOTSTRAP_AGENT_KIT"; return 1; }
+        rm -f "$checkout" || return 1
+    fi
     if [[ -d "$checkout/.git" && "$(git -C "$checkout" rev-parse HEAD)" == "$revision" ]]; then return 0; fi
     [[ "$OFFLINE" == 0 ]] || { warn "$name is not checked out at the pinned commit; run install.sh"; return 1; }
-    if [[ ! -d "$checkout/.git" ]]; then rm -rf "$checkout" && git clone --quiet "$url" "$checkout" || return 1; fi
+    if [[ ! -d "$checkout/.git" ]]; then
+        [[ ! -e "$checkout" ]] || { warn "preserving unexpected checkout at $checkout"; return 1; }
+        git clone --quiet "$url" "$checkout" || return 1
+    fi
     git -C "$checkout" fetch --quiet origin "$revision" &&
         git -C "$checkout" -c advice.detachedHead=false checkout --quiet --detach "$revision"
 }
@@ -418,7 +424,12 @@ install_name() {
         case "$source" in
             pkg:*) ;;
             https://*) install_download "$name" "$version" "$source" "$sha" "$bins" ;;
-            npm:*) bun install --global --exact "${source#npm:}@$version" >/dev/null ;;
+            npm:*)
+                if [[ "$name" == codex ]] && command -v codex >/dev/null && [[ "$(command -v codex)" != "$TOOLS/"* ]]; then
+                    info "using existing Codex at $(command -v codex)"
+                else
+                    bun install --global --exact "${source#npm:}@$version" >/dev/null
+                fi ;;
             git:*) install_git "$name" "$version" "${source#git:}" ;;
             go:*)
                 command -v go >/dev/null || { warn "$name needs Go; add --languages go"; return 1; }
@@ -453,11 +464,9 @@ step_elixirls() {
         link_private "$package/language_server.sh" "$TOOLS/bin/elixir-ls"
 }
 
-# Agents discover every entry in a skill directory, so a skill link never moves an existing entry aside
-# there: one bootstrap does not own is kept, and stale links into a bootstrap root are replaced.
 link_skill() {
     local source="$1" target="$2"
-    if [[ -L "$target" && "$(readlink "$target")" == "$ROOT/"* ]] && ! recorded link "$target"; then rm -f "$target"; fi
+    if [[ "$target" == "$ROOT/"* && -L "$target" && "$(readlink "$target")" == "$source" ]]; then return 0; fi
     if [[ ( -e "$target" || -L "$target" ) ]] && ! recorded link "$target"; then
         warn "keeping existing skill $target"
         return 0
@@ -465,91 +474,156 @@ link_skill() {
     if [[ "$target" == "$ROOT"/* ]]; then link_private "$source" "$target"; else link "$source" "$target"; fi
 }
 
-# Links inside the root need no record; anything outside it (an existing ~/.claude) does.
-place() {
-    if [[ "$2" == "$ROOT"/* ]]; then link_private "$1" "$2"; else link "$1" "$2"; fi
-}
-
 # Renders BASE merged with OVERLAY into TARGET, with @AGENT_KIT@ replaced by the agent-kit checkout and
 # @BOOTSTRAP_ROOT@ by the bootstrap root.
-# Agents rewrite their settings at runtime (model choice, packages), so TARGET is replaced only when
-# the rendering itself changed; the replaced copy is kept as .bak.
 render_config() {
     local base="$1" overlay="$2" target="$3" stamp
     stamp="$(dirname "$target")/.$(basename "$target").rendered"
     if [[ "$target" != "$ROOT"/* ]]; then own "$target" "$stamp" "$target.bak"; fi
     node "$REPO/bin/merge-json.mjs" "$base" "$overlay" "@AGENT_KIT@=$TOOLS/agent-kit" "@BOOTSTRAP_ROOT@=$ROOT" >"$ROOT/tmp/render" ||
         die "could not render $target; a Node-compatible runtime is required"
-    if [[ ! -f "$target" ]] || ! cmp -s "$ROOT/tmp/render" "$stamp"; then
+    if [[ -L "$target" || -L "$stamp" || ( "$target" != "$PRIVATE/pi/agent/"* && -L "$target.bak" ) ]]; then
+        warn "preserving linked configuration at $target"
+        return 1
+    fi
+    if [[ "$target" == "$PRIVATE/pi/agent/"* ]]; then
+        node "$REPO/bin/agent-settings.mjs" "$ROOT/tmp/render" "$target" "$stamp" || return 1
+    elif [[ ! -f "$target" ]] || ! cmp -s "$ROOT/tmp/render" "$stamp"; then
         if [[ -f "$target" ]]; then cp "$target" "$target.bak"; fi
         (umask 077 && cp "$ROOT/tmp/render" "$target" && cp "$ROOT/tmp/render" "$stamp")
     fi
 }
 
-# Installs agent-kit's locked dependencies (watch-pr and orch need them) and puts its agentic CLI
-# on PATH. A checkout without a lockfile or the CLI (an older pin) skips the install and loses a
-# stale link. Offline (link), missing dependencies are only reported.
 ensure_agent_kit() {
     local kit="$TOOLS/agent-kit"
-    install_name agent-kit || return
-    if [[ -f "$kit/bun.lock" && "$OFFLINE" == 0 ]]; then
-        (cd "$kit" && bun install --frozen-lockfile --production >/dev/null) ||
-            { warn "agent-kit dependencies failed to install; run install.sh with network access"; return 1; }
-    elif [[ -f "$kit/bun.lock" && ! -d "$kit/node_modules" ]]; then
-        warn "agent-kit dependencies are not installed; agentic watch-pr and orch need them; run install.sh"
+    install_name agent-kit || return 1
+    [[ -x "$kit/agentic/bin/agentic" && -f "$kit/skills/verification/SKILL.md" ]] || return 1
+    local dependency="$kit/node_modules/commander" recovery
+    if [[ ! -L "$kit" && -d "$kit/.git" && ! -e "$kit/bun.lock" && ! -L "$kit/node_modules" && ! -L "$dependency" &&
+          -f "$dependency/package.json" ]] && node -e 'process.exit(require(process.argv[1]).version === "14.0.0" ? 0 : 1)' "$dependency/package.json"; then
+        recovery="$(mktemp -d "$PRIVATE/old-kit.XXXXXXXX")" && mv "$dependency" "$recovery/" || return 1
+        rmdir "$kit/node_modules" 2>/dev/null || true
     fi
-    if [[ -x "$kit/agentic/bin/agentic" ]]; then
-        link_private "$kit/agentic/bin/agentic" "$TOOLS/bin/agentic"
-    elif [[ -L "$TOOLS/bin/agentic" ]]; then
-        rm -f "$TOOLS/bin/agentic"
+    link_private "$kit/agentic/bin/agentic" "$TOOLS/bin/agentic"
+}
+
+retire_codex_exports() {
+    local home="$1" kit="$2" skills="$3" kind path backup expected undone=''
+    while IFS=$'\t' read -r kind path backup; do
+        [[ "$kind" == link && -L "$path" ]] || continue
+        case "$path" in
+            "$home"/persistent.config.toml) expected="$kit/codex/persistent.config.toml" ;;
+            "$home"/agents/*.toml) expected="$kit/codex/agents/${path##*/}" ;;
+            "$HOME"/.agents/skills/*)
+                if grep -Fxq -- "${path##*/}" <<<"$skills"; then continue; fi
+                expected="$kit/skills/${path##*/}" ;;
+            *) continue ;;
+        esac
+        [[ "$(readlink "$path")" == "$expected" ]] || continue
+        undo_link "$path" "$backup" || return 1
+        undone="$undone$path"$'\n'
+    done <"$STATE"
+    [[ -z "$undone" ]] || forget_links "$undone"
+}
+
+link_shared_skills() {
+    local kit="$1" skills="$2" name
+    while IFS= read -r name; do
+        link_skill "$kit/skills/$name" "$HOME/.agents/skills/$name" || return 1
+    done <<<"$skills"
+}
+
+unchanged_client_config() {
+    local stamp="$TOOLS/.${1##*/}.sha256"
+    [[ ! -L "$1" && -f "$1" && -f "$stamp" ]] && recorded own "$1" && [[ "$(sha256 "$1")" == "$(cat "$stamp")" ]]
+}
+
+install_codex_profile() {
+    local target="$1" source="$CONFIG_HOME/bootstrap/codex-${1##*/}"
+    [[ -f "$source" ]] || return 0
+    if [[ -e "$target" || -L "$target" ]]; then
+        if ! unchanged_client_config "$target"; then
+            [[ "$target" == */config.toml && -f "$target" && ! -L "$target" ]] && recorded own "$target" &&
+                printf '%s\n' 'model = "gpt-6.3-astra"' 'model_reasoning_effort = "medium"' | cmp -s - "$target" || return 0
+        fi
+        if cmp -s "$source" "$target"; then return 0; fi
     fi
+    own "$target"
+    (umask 077 && cp "$source" "$target") || return 1
+    sha256 "$target" >"$TOOLS/.${target##*/}.sha256"
 }
 
 step_codex() {
-    local kit="$TOOLS/agent-kit" home="${CODEX_HOME:-$HOME/.codex}" entry
+    local kit="$TOOLS/agent-kit" home="${CODEX_HOME:-$HOME/.codex}" skills
     ensure_agent_kit || return 1
-    [[ -f "$kit/codex/AGENTS.md" && -f "$kit/claude/skills.txt" ]] || return 1
-    link_private "$ROOT/repo/bin/codex" "$TOOLS/bin/codex" || return 1
-    link_skill "$kit/codex/AGENTS.md" "$home/AGENTS.md" || return 1
-    if [[ ! -e "$home/config.toml" && ! -L "$home/config.toml" ]]; then
-        own "$home/config.toml"
-        (umask 077 && set -C && cat "$REPO/codex/config.toml" >"$home/config.toml") || return 1
+    [[ -f "$kit/codex/AGENTS.md" ]] || return 1
+    skills="$(node "$REPO/bin/kit-skills.mjs" "$kit")" || return 1
+    if [[ -f "$BUN_INSTALL/install/global/node_modules/@openai/codex/bin/codex.js" ]]; then
+        link_private "$ROOT/repo/bin/codex" "$TOOLS/bin/codex" || return 1
+    elif [[ -L "$TOOLS/bin/codex" && "$(readlink "$TOOLS/bin/codex")" == "$ROOT/repo/bin/codex" ]]; then
+        rm -f "$TOOLS/bin/codex" || return 1
     fi
-    for entry in "$kit"/codex/agents/*.toml; do
-        [[ -f "$entry" ]] || return 1
-        link_skill "$entry" "$home/agents/${entry##*/}" || return 1
-    done
-    while IFS= read -r entry; do
-        [[ -f "$kit/$entry/SKILL.md" ]] || return 1
-        link_skill "$kit/$entry" "$HOME/.agents/skills/${entry##*/}" || return 1
-    done <"$kit/claude/skills.txt"
-    render_config "$REPO/codex/hooks.json" "$CONFIG_HOME/bootstrap/codex-hooks.json" "$TOOLS/codex-hooks.json"
+    link_skill "$kit/codex/AGENTS.md" "$home/AGENTS.md" || return 1
+    if [[ ! -L "$home/tmp" ]]; then own "$home/tmp/arg0-linux" "$home/tmp/arg0"; fi
+    retire_codex_exports "$home" "$kit" "$skills" || return 1
+    install_codex_profile "$home/config.toml" || return 1
+    install_codex_profile "$home/persistent.config.toml" || return 1
+    link_shared_skills "$kit" "$skills" || return 1
+    render_config "$REPO/codex/hooks.json" "$CONFIG_HOME/bootstrap/codex-hooks.json" "$TOOLS/codex-hooks.json" || return 1
     link_skill "$TOOLS/codex-hooks.json" "$home/hooks.json"
 }
 
-# Pi state lives in the private root; only its router configuration sits in XDG config. Extensions,
-# skills, the prompt, and the theme load from agent-kit as a local Pi package.
-step_pi() {
-    local agent="$PRIVATE/pi/agent" kit="$TOOLS/agent-kit" directory file source
+step_opencode() {
+    local kit="$TOOLS/agent-kit" home="$CONFIG_HOME/opencode" target other extra='' skills
     ensure_agent_kit || return 1
-    (umask 077 && mkdir -p "$PRIVATE/pi/sessions" "$agent/extensions/subagent" "$agent/agents") || return 1
-    own "$CONFIG_HOME/pi"
-    link_private "$ROOT/repo/bin/pi" "$TOOLS/bin/pi" && link_private "$ROOT/repo/bin/pi-workspace" "$TOOLS/bin/pi-workspace" &&
-        link_private "$ROOT/repo/bin/pi-workspace" "$TOOLS/bin/piw" || return 1
-    for file in web-search profile-router strategy-router; do
-        link "$ROOT/repo/pi/$file.json" "$CONFIG_HOME/pi/$file.json" || return 1
+    [[ -f "$kit/opencode/AGENTS.md" && -f "$kit/opencode/git-guard.ts" ]] || return 1
+    skills="$(node "$REPO/bin/kit-skills.mjs" "$kit")" || return 1
+    link_shared_skills "$kit" "$skills" || return 1
+    if [[ -L "$home" || -L "$home/plugins" ]]; then
+        warn "preserving linked OpenCode directory at $home"
+        return 0
+    fi
+    link_skill "$kit/opencode/AGENTS.md" "$home/AGENTS.md" || return 1
+    link_skill "$kit/opencode/git-guard.ts" "$home/plugins/agent-kit-git-guard.ts" || return 1
+    if [[ ! "$home/AGENTS.md" -ef "$kit/opencode/AGENTS.md" ]]; then extra="$kit/opencode/AGENTS.md"; fi
+
+    target="$home/opencode.json"
+    other="$home/opencode.jsonc"
+    if recorded own "$other" || { ! recorded own "$target" && [[ -e "$target" || -L "$target" ]]; }; then
+        target="$home/opencode.jsonc"
+        other="$home/opencode.json"
+    fi
+    if [[ -e "$target" || -L "$target" ]] && ! unchanged_client_config "$target"; then
+        warn "keeping personal OpenCode configuration in $home. Check model and instructions manually."
+        return 0
+    fi
+    node "$REPO/bin/opencode-config.mjs" "$CONFIG_HOME/bootstrap/opencode.json" "$other" "$extra" >"$ROOT/tmp/opencode.json" || return 1
+    if cmp -s "$ROOT/tmp/opencode.json" "$target"; then return 0; fi
+    own "$target"
+    (umask 077 && cp "$ROOT/tmp/opencode.json" "$target") || return 1
+    sha256 "$target" >"$TOOLS/.${target##*/}.sha256"
+}
+
+step_pi() {
+    local agent="$PRIVATE/pi/agent" kit="$TOOLS/agent-kit" directory file
+    ensure_agent_kit || return 1
+    (umask 077 && mkdir -p "$PRIVATE/pi/sessions" "$agent") || return 1
+    link_private "$ROOT/repo/bin/pi" "$TOOLS/bin/pi" || return 1
+    link "$ROOT/repo/pi/web-search.json" "$CONFIG_HOME/pi/web-search.json" || return 1
+    link_skill "$kit/pi/AGENTS.md" "$agent/AGENTS.md" || return 1
+    for file in "$agent/WORKTREE_STREAMS.md" "$agent/extensions/subagent/config.json"; do
+        if [[ -L "$file" && "$(readlink "$file")" == "$ROOT/"* ]]; then
+            rm -f "$file" || return 1
+            if [[ "$file" == */subagent/config.json ]]; then rmdir "$agent/extensions/subagent" 2>/dev/null || true; fi
+        fi
     done
-    link_private "$kit/pi/AGENTS.md" "$agent/AGENTS.md" && link_private "$kit/pi/WORKTREE_STREAMS.md" "$agent/WORKTREE_STREAMS.md" &&
-        link_private "$ROOT/repo/pi/subagent-config.json" "$agent/extensions/subagent/config.json" || return 1
-    # Earlier layouts linked resources one by one; any link into a bootstrap root is replaced here.
     for directory in extensions skills prompts themes agents; do
-        mkdir -p "$agent/$directory"
+        [[ -d "$agent/$directory" && ! -L "$agent/$directory" ]] || continue
         for file in "$agent/$directory"/*; do
-            if [[ -L "$file" && "$(readlink "$file")" == "$ROOT/"* ]]; then rm -f "$file"; fi
+            if [[ -L "$file" ]]; then
+                case "$(readlink "$file")" in "$ROOT/repo/pi/"*|"$kit/"*) rm -f "$file" || return 1 ;; esac
+            fi
         done
-    done
-    for source in "$REPO/pi/agents"/*.md; do
-        link_private "$ROOT/repo/pi/agents/${source##*/}" "$agent/agents/${source##*/}" || return 1
     done
     for file in settings models; do
         render_config "$REPO/pi/$file.json" "$CONFIG_HOME/bootstrap/pi-$file.json" "$agent/$file.json" || return 1
@@ -559,84 +633,6 @@ step_pi() {
     while IFS= read -r source; do
         if [[ "$source" != /* ]]; then pi install "$source" >/dev/null || { warn "Pi package failed: $source"; return 1; }; fi
     done < <(node -e 'for (const p of require(process.argv[1]).packages ?? []) console.log(typeof p === "string" ? p : p.source)' "$agent/settings.json")
-}
-
-# Claude Code's configuration directory defaults to the private root (see shell/env.sh).
-step_claude() {
-    local kit="$TOOLS/agent-kit" entry home="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" settings="$REPO/claude/settings.json"
-    ensure_agent_kit || return 1
-    # Claude Code keeps per-project logs in the platform cache, which CLAUDE_CONFIG_DIR does not move.
-    own "$CACHE_HOME/claude-cli-nodejs" "$HOME/Library/Caches/claude-cli-nodejs"
-    if [[ "$home" != "$ROOT"/* ]]; then make_dirs "$home/skills"; else (umask 077 && mkdir -p "$home/skills"); fi
-    place "$kit/claude/CLAUDE.md" "$home/CLAUDE.md" || return 1
-    # agent-kit's subagent roles (claude/agents/*.md) fix each child's model and effort; one named
-    # like a built-in, such as Explore, replaces it. Pins older than the roles have none to link.
-    for entry in "$kit"/claude/agents/*.md; do
-        if [[ -f "$entry" ]]; then link_skill "$entry" "$home/agents/${entry##*/}" || return 1; fi
-    done
-    while IFS= read -r entry; do
-        if [[ -n "$entry" ]]; then link_skill "$kit/$entry" "$home/skills/${entry##*/}" || return 1; fi
-    done <"$kit/claude/skills.txt"
-    # Claude Code discovers the Mod's plugin manifest under its skills directory.
-    link_skill "$kit/claude/mods/trial-tools" "$home/skills/trial-tools" || return 1
-    # Claude Code exits rather than start in bypassPermissions as root, so root keeps permission prompts
-    # and records no acceptance of that mode.
-    if [[ "$(id -u)" == 0 ]]; then
-        node -e 'const settings = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-            delete settings.permissions?.defaultMode;
-            delete settings.skipDangerousModePermissionPrompt;
-            process.stdout.write(`${JSON.stringify(settings, null, 2)}\n`);' "$settings" >"$ROOT/tmp/claude-settings.json" || return 1
-        settings="$ROOT/tmp/claude-settings.json"
-    fi
-    render_config "$settings" "$CONFIG_HOME/bootstrap/claude-settings.json" "$home/settings.json" || return 1
-    [[ "$(uname -s)" == Darwin ]] || return 0
-    # launchd runs these programs, so they are copies with an explicit mode, not links into the checkout.
-    mkdir -p "$TOOLS/libexec" && install -m 0755 "$ROOT/repo/bin/agent-kit-watchdog" "$TOOLS/libexec/agent-kit-watchdog" &&
-        load_agent watchdog StartInterval=900 "$TOOLS/libexec/agent-kit-watchdog" "$ROOT" || return 1
-    # The keychain item holding Claude's long-lived token is the opt-in; only its existence is checked here.
-    security find-generic-password -s claude-code-oauth >/dev/null 2>&1 || return 0
-    record launchenv CLAUDE_CODE_OAUTH_TOKEN
-    install -m 0755 "$ROOT/repo/bin/claude-token-env" "$TOOLS/libexec/claude-token-env" &&
-        load_agent claude-token RunAtLoad "$TOOLS/libexec/claude-token-env"
-}
-
-xml_escape() {
-    local text="${1//&/&amp;}"
-    text="${text//</&lt;}"
-    printf '%s' "${text//>/&gt;}"
-}
-
-# Writes the macOS LaunchAgent io.github.elijah-rou.bootstrap.NAME, which runs PROGRAM [ARGUMENT...] at login (RunAtLoad) or
-# every SECONDS (StartInterval=SECONDS), and loads it into the login session. A rerun with the same
-# plist and the agent loaded changes nothing; a changed plist is booted out and loaded again. Outside
-# a login session (over ssh) loading fails, and launchd loads the plist at the next login instead.
-load_agent() {
-    local label="io.github.elijah-rou.bootstrap.$1" schedule="$2" argument domain plist
-    shift 2
-    domain="gui/$(id -u)"
-    plist="$HOME/Library/LaunchAgents/$label.plist"
-    {
-        printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
-            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-            '<plist version="1.0">' '<dict>'
-        printf '\t<key>Label</key>\n\t<string>%s</string>\n\t<key>ProgramArguments</key>\n\t<array>\n' "$label"
-        for argument in "$@"; do printf '\t\t<string>%s</string>\n' "$(xml_escape "$argument")"; done
-        printf '\t</array>\n'
-        case "$schedule" in
-            RunAtLoad) printf '\t<key>RunAtLoad</key>\n\t<true/>\n' ;;
-            StartInterval=*) printf '\t<key>StartInterval</key>\n\t<integer>%d</integer>\n' "${schedule#*=}" ;;
-            *) die "unknown LaunchAgent schedule: $schedule" ;;
-        esac
-        printf '</dict>\n</plist>\n'
-    } >"$ROOT/tmp/agent"
-    make_dirs "$(dirname "$plist")"
-    # Recorded first: if interrupted after the copy, uninstall still boots it out and deletes it.
-    record agent "$plist"
-    if cmp -s "$ROOT/tmp/agent" "$plist" && launchctl print "$domain/$label" >/dev/null 2>&1; then return 0; fi
-    launchctl bootout "$domain/$label" >/dev/null 2>&1 || true
-    # launchd refuses a group- or world-writable plist, so the mode is set here, not left to the umask.
-    install -m 0644 "$ROOT/tmp/agent" "$plist" || return 1
-    launchctl bootstrap "$domain" "$plist" || warn "could not load $label now; launchd loads it at the next login"
 }
 
 step_herdr() {
@@ -681,7 +677,6 @@ configure_apps() {
     # Go's telemetry directory cannot be relocated; it is claimed only when it does not exist yet.
     own "$CACHE_HOME/helix" "$STATE_HOME/gh" "$CACHE_HOME/gh" "$CONFIG_HOME/go/telemetry" "$HOME/Library/Application Support/go/telemetry"
     mkdir -p "$PRIVATE/gh"
-    link "$ROOT/repo/config/gitignore" "$CONFIG_HOME/git/ignore"
     link "$ROOT/repo/config/helix" "$CONFIG_HOME/helix"
 }
 
@@ -694,14 +689,34 @@ load_environment() {
     hash -r
 }
 
+check_root() {
+    local physical_root physical_home
+    [[ "$HOME" == /* && -d "$HOME" && -w "$HOME" ]] || die "HOME must be an absolute writable directory"
+    [[ "$ROOT" == /* && "$ROOT" != / && "$ROOT/" != */../* && "$ROOT/" != */./* && ! -L "$ROOT" ]] || die "use a direct absolute BOOTSTRAP_ROOT"
+    physical_home="$(cd "$HOME" && pwd -P)"
+    if [[ -d "$ROOT" ]]; then
+        physical_root="$(cd "$ROOT" && pwd -P)"
+        [[ "$physical_root" != / && "$physical_home/" != "$physical_root/"* ]] || die "BOOTSTRAP_ROOT cannot be HOME or a directory containing it"
+    fi
+    if [[ -f "$STATE" ]] && awk -F '\t' -v home="$HOME/" '$1 == "block" && index($2,home) != 1 { found=1 } END {exit !found}' "$STATE"; then
+        die "the existing bootstrap state belongs to another HOME"
+    fi
+}
+
+isolated_path() {
+    local dir="$1"
+    [[ "$HOME" != */ && "$dir" == "$HOME/"* && "$dir/" != */../* ]] || die "use isolated paths for BOOTSTRAP_AGENT_KIT"
+    while [[ "$dir" != "$HOME" ]]; do
+        [[ "$dir" != / && ! -L "$dir" ]] || die "use direct paths for BOOTSTRAP_AGENT_KIT"
+        dir="$(dirname "$dir")"
+    done
+}
+
 preflight() {
     local command
     PLATFORM="$(platform)" || die "supported platforms are Linux x86_64/aarch64 and Apple Silicon macOS"
     BACKEND="$(backend)"
-    [[ "$HOME" == /* && -d "$HOME" && -w "$HOME" ]] || die "HOME must be an absolute writable directory"
-    [[ "$ROOT" == /* && "$ROOT" != / ]] || die "BOOTSTRAP_ROOT must be an absolute directory"
-    # Uninstall deletes the root, so it must never be HOME, above it, or someone else's directory.
-    [[ "${HOME%/}/" != "${ROOT%/}/"* ]] || die "BOOTSTRAP_ROOT cannot be HOME or a directory containing it"
+    check_root
     if [[ -d "$ROOT" && ! -f "$STATE" && ! -d "$TOOLS" && ! -d "$PRIVATE" ]] && [[ -n "$(ls -A "$ROOT")" ]]; then
         die "$ROOT already holds other files; choose an empty or new BOOTSTRAP_ROOT"
     fi
@@ -714,6 +729,12 @@ preflight() {
 prepare_root() {
     local root_parents path
     preflight
+    if [[ -n "${BOOTSTRAP_AGENT_KIT:-}" ]]; then
+        [[ "$BOOTSTRAP_AGENT_KIT" == /* ]] || die "BOOTSTRAP_AGENT_KIT needs an absolute path"
+        for path in "$ROOT" "${CODEX_HOME:-$HOME/.codex}" "$CONFIG_HOME" "$STATE_HOME" "$CACHE_HOME" "$HOME/.agents/skills"; do
+            isolated_path "$path"
+        done
+    fi
     if [[ -n "${BOOTSTRAP_AGENT_KIT:-}" && -e "$TOOLS/agent-kit" && ! -L "$TOOLS/agent-kit" ]]; then
         die "use a fresh BOOTSTRAP_ROOT for BOOTSTRAP_AGENT_KIT"
     fi
@@ -751,7 +772,13 @@ prune_links() {
     [[ -z "$undone" ]] || forget_links "$undone" || warn "could not update $STATE; the next run prunes again"
 }
 
-# Relinks configuration without downloading or installing anything.
+retire_old_setup() {
+    if grep -Eq '(/pi/(strategy|profile)-router\.json|CLAUDE\.md|settings\.json\.rendered|bootstrap\.(watchdog|claude-token)\.plist|CLAUDE_CODE_OAUTH_TOKEN|/git/ignore$|/git/ignore[[:space:]])' "$STATE" ||
+        [[ -e "$PRIVATE/claude/.settings.json.rendered" || -L "$TOOLS/bin/piw" || -L "$TOOLS/bin/pi-workspace" ]]; then
+        node "$REPO/bin/retire-agent-kit.mjs" "$ROOT" "$HOME" "$PLATFORM" || die "could not retire old agent settings"
+    fi
+}
+
 cmd_link() {
     local group name
     prepare_root
@@ -760,11 +787,12 @@ cmd_link() {
     OFFLINE=1
     while IFS=$'\t' read -r _ group name; do
         case "$name" in
-            pi|codex|claude|herdr|zsh|tmux) "step_$name" - || FAILURES="$FAILURES $name" ;;
+            pi|codex|opencode|herdr|zsh|tmux) "step_$name" - || FAILURES="$FAILURES $name" ;;
             *) ;;
         esac
     done < <(awk -F '\t' '$1 == "select"' "$STATE")
     [[ -z "$FAILURES" ]] || die "configuration incomplete:$FAILURES"
+    retire_old_setup
     prune_links
     info "configuration linked"
 }
@@ -798,6 +826,7 @@ cmd_install() {
     [[ -z "$FAILURES" ]] || die "core tools failed:$FAILURES"
     configure_shell
     configure_apps
+    retire_old_setup
 
     while IFS=$'\t' read -r _ group name; do
         install_selection "$group" "$name"
@@ -840,6 +869,7 @@ cmd_uninstall() {
     [[ $# -le 1 && ( -z "$confirmed" || "$confirmed" == --yes ) ]] || die "usage: ./install.sh uninstall [--yes]"
     BACKEND="$(backend)"
     [[ -f "$STATE" ]] || { info "nothing to uninstall at $ROOT"; return 0; }
+    check_root
     [[ -z "${HERDR_PANE_ID:-}" && -z "${TMUX:-}" ]] || die "run uninstall outside herdr and tmux; it stops their servers"
 
     info "uninstall deletes $ROOT (tools, auth, sessions, history) and undoes:"
@@ -852,6 +882,8 @@ cmd_uninstall() {
     fi
     acquire_lock
     load_environment
+    PLATFORM="$(platform)"
+    retire_old_setup
     record_package_changes
 
     # Sign every account out first so tokens kept in an OS keyring are deleted, not orphaned.
@@ -860,14 +892,6 @@ cmd_uninstall() {
             [[ -n "$host" && -n "$user" ]] || continue
             gh auth logout --hostname "$host" --user "$user" </dev/null >/dev/null 2>&1 || warn "could not sign gh out of $user on $host"
         done < <(gh auth status --json hosts --jq '.hosts | to_entries[] | .key as $host | .value[] | [$host, .login] | @tsv' </dev/null 2>/dev/null)
-    fi
-    # Claude Code names its macOS keychain items after a hash of a custom config directory, so only
-    # bootstrap's own login is removed, never a default ~/.claude one.
-    if [[ "$(uname -s)" == Darwin && "${CLAUDE_CONFIG_DIR:-}" == "$ROOT"/* ]]; then
-        value="$(printf '%s' "$CLAUDE_CONFIG_DIR" | sha256 /dev/stdin | cut -c1-8)"
-        for host in "Claude Code-credentials-$value" "Claude Code-$value"; do
-            security delete-generic-password -s "$host" >/dev/null 2>&1 || true
-        done
     fi
     if command -v herdr >/dev/null && [[ -S "$CONFIG_HOME/herdr/herdr.sock" ]]; then herdr server stop || true; fi
     for path in "$TMUX_TMPDIR"/tmux-*/*; do
@@ -899,7 +923,13 @@ cmd_uninstall() {
                     fi
                 fi ;;
             link) undo_link "$path" "$value" || failed=1 ;;
-            own) rm -rf "$path" || failed=1 ;;
+            own)
+                if [[ "$path" == */opencode/opencode.json || "$path" == */opencode/opencode.jsonc ||
+                      "$path" == */config.toml || "$path" == */persistent.config.toml ]] && ! unchanged_client_config "$path"; then
+                    info "preserving edited $path"
+                elif [[ "$path" != */tmp/arg0* || ! -L "$(dirname "$path")" ]]; then
+                    rm -rf "$path" || failed=1
+                fi ;;
             agent)
                 launchctl bootout "gui/$(id -u)/$(basename "$path" .plist)" >/dev/null 2>&1 || true
                 rm -f "$path" || failed=1 ;;
