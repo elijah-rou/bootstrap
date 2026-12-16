@@ -9,7 +9,7 @@ python3 scripts/check-public-safety --index
 python3 scripts/check-public-safety --worktree
 
 shell_files=(install.sh bin/codex bin/pi bin/node shell/env.sh shell/bashrc shell/common.sh
-    shell/open.sh tests/roundtrip.sh tests/container.sh tests/uninstall_edges.sh tests/pin_agent_kit.sh
+    shell/open.sh tests/roundtrip.sh tests/container.sh tests/uninstall_edges.sh tests/pin_agent_kit.sh tests/existing_claude.sh
     scripts/pin scripts/pin-agent-kit scripts/validate tests/t3.sh
     .agents/skills/verify-bootstrap/scripts/verify.sh .agents/skills/verify-bootstrap/scripts/inside.sh)
 for file in "${shell_files[@]}"; do bash -n "$file"; done
@@ -28,6 +28,7 @@ awk -F '\t' '
 [[ "$(bin/node -p 'process.argv.slice(1).join(",")' a b)" == a,b ]] || { echo "bin/node -p drops arguments" >&2; exit 1; }
 
 bash tests/uninstall_edges.sh
+bash tests/existing_claude.sh
 bash tests/t3.sh
 bash tests/pin_agent_kit.sh
 
