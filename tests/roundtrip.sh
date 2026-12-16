@@ -69,6 +69,11 @@ if grep -qx "select	tools	codex" "$HOME/.local/share/bootstrap/state.tsv"; then
 fi
 if grep -qx "select	tools	pi" "$HOME/.local/share/bootstrap/state.tsv"; then
     "$tools/jq" -e 'has("defaultModel") == false and has("defaultProvider") == false and has("defaultThinkingLevel") == false' "$HOME/.local/share/bootstrap/private/pi/agent/.settings.json.rendered"
+    PI_OFFLINE=1 "$tools/pi" --list-models >"$work/pi-models" 2>&1
+    if grep -Fq 'models.json error' "$work/pi-models"; then
+        cat "$work/pi-models" >&2
+        exit 1
+    fi
 fi
 # A signed-in gh (file storage) must be signed out without stalling uninstall.
 bash -c '. "$HOME/.local/share/bootstrap/repo/shell/env.sh"
